@@ -1,50 +1,50 @@
 # Weatherly
 
-Минималистичное модульное погодное приложение (Web / PWA + Desktop на Tauri 2) на базе открытых данных **Open-Meteo** и векторных карт **OpenFreeMap**.
+A minimalist, modular weather app (Web / PWA + Desktop via Tauri 2) powered by open data from **Open-Meteo** and vector maps from **OpenFreeMap**.
 
-## Возможности
+## Features
 
-- **Текущая погода и почасовой прогноз** — температура, ощущаемая, осадки, ветер, давление, влажность, облачность, точка росы, восход/закат.
-- **Прогноз на 10 дней и на 30 дней** — детальная разбивка по частям суток, график температур и 10-летние климатические средние из Open-Meteo Archive (ERA5).
-- **Интерактивная карта погоды** — слои осадков, температуры, ветра (с анимацией частиц), давления (с изобарами) и глубины снега на базе MapLibre GL и `@openmeteo/weather-map-layer`.
-- **Дополнительные модули (настраиваются в параметрах)** — УФ-индекс, качество воздуха (AQI), температура воды (Open-Meteo Marine).
-- **Поиск городов и избранное** — сохранение настроек, единиц измерения (`°C/°F`, `м/с` / `км/ч`, `мм рт. ст.` / `гПа`) и светлой/тёмной темы.
+- **Current weather & hourly forecast** — temperature, feels-like, precipitation, wind, pressure, humidity, cloud cover, dew point, sunrise/sunset.
+- **10-day & 30-day forecasts** — detailed breakdown by time of day, temperature chart, and 10-year climate averages from Open-Meteo Archive (ERA5).
+- **Interactive weather map** — precipitation, temperature, wind (with particle animation), pressure (with isobars), and snow depth layers built on MapLibre GL and `@openmeteo/weather-map-layer`.
+- **Optional modules (configurable in settings)** — UV index, air quality (AQI), and water temperature (Open-Meteo Marine).
+- **City search & favorites** — persistent preferences, measurement units (`°C/°F`, `m/s` / `km/h`, `mmHg` / `hPa`), and light/dark theme.
 
-## Стек
+## Tech Stack
 
 - **Frontend:** React 19, TypeScript, Vite 8, `vite-plugin-pwa`, MapLibre GL, Lucide Icons
 - **Desktop:** Tauri 2 (Rust)
-- **Данные и карты:** [Open-Meteo](https://open-meteo.com/) (Forecast, Geocoding, Air Quality, Marine, Archive, Spatial `.om`) и [OpenFreeMap](https://openfreemap.org/)
+- **Data & Maps:** [Open-Meteo](https://open-meteo.com/) (Forecast, Geocoding, Air Quality, Marine, Archive, Spatial `.om`) and [OpenFreeMap](https://openfreemap.org/)
 
-## Запуск
+## Getting Started
 
-### Веб-версия (dev)
+### Web (dev)
 
 ```bash
 npm install
 npm run dev
 ```
 
-### Сборка фронтенда
+### Frontend build
 
 ```bash
 npm run build
 ```
 
-### Десктоп (Tauri)
+### Desktop (Tauri)
 
 ```bash
-# Dev-режим
+# Dev mode
 npm run tauri dev
 
-# Релизная сборка бинарника
+# Release binary build
 npm run tauri build -- --no-bundle
 ```
 
-Собранный бинарник появится в `src-tauri/target/release/weatherly`.
+The compiled binary will be placed in `src-tauri/target/release/weatherly`.
 
-## Лицензия
+## License
 
-Код распространяется под лицензией [GNU GPL v2.0](LICENSE) (включая зависимость `@openmeteo/weather-map-layer` под `GPL-2.0-only`).
+This project is licensed under [GNU GPL v2.0](LICENSE) (including the `@openmeteo/weather-map-layer` dependency under `GPL-2.0-only`).
 
-Погодные данные предоставляются [Open-Meteo](https://open-meteo.com/) по лицензии CC BY 4.0 (бесплатный API предназначен для некоммерческого использования). Картографические данные — [OpenFreeMap](https://openfreemap.org/) / © OpenStreetMap contributors (ODbL).
+Weather data is provided by [Open-Meteo](https://open-meteo.com/) under CC BY 4.0 (the free API is for non-commercial use). Map data is provided by [OpenFreeMap](https://openfreemap.org/) / © OpenStreetMap contributors (ODbL).
