@@ -110,6 +110,9 @@ jobs:
       - name: Initialize Tauri Android project
         run: npx tauri android init --ci --skip-targets-install
 
+      - name: Apply app icons to Android project
+        run: npx tauri icon public/icons/icon-512.png
+
       - name: Build Android APK (arm64)
         run: npx tauri android build --apk --target aarch64 --ci
 
