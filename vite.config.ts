@@ -8,7 +8,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['icons/weatherly.svg'],
+      includeAssets: ['favicon.ico', 'icons/weatherly.svg', 'icons/icon-32.png'],
       manifest: {
         name: 'Weatherly — Погода',
         short_name: 'Weatherly',
