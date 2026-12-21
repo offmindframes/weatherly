@@ -3,14 +3,15 @@ export type TempUnit = 'c' | 'f';
 export type WindUnit = 'ms' | 'kmh';
 export type PressureUnit = 'mmhg' | 'hpa';
 
-export type ViewId = 'home' | 'map' | 'ten-day' | 'thirty-day' | 'uv' | 'settings';
+export type ViewId = 'home' | 'map' | 'thirty-day' | 'uv' | 'settings';
 
 export type MapLayerId =
   | 'precipitation'
   | 'temperature'
   | 'wind'
   | 'pressure'
-  | 'snow_depth';
+  | 'snow_depth'
+  | 'air_quality';
 
 export interface City {
   id: string;
@@ -25,7 +26,6 @@ export interface City {
 export interface ModuleToggles {
   // Navigation tabs
   tabMap: boolean;
-  tabTenDay: boolean;
   tabThirtyDay: boolean;
   tabUv: boolean;
 
@@ -34,7 +34,7 @@ export interface ModuleToggles {
   homeHourly: boolean;
   homeWellness: boolean;
   homeTenDayChart: boolean;
-  homeTodayCard: boolean;
+  homeDayCards: boolean;
 
   // Table columns / popover & card metrics
   showDescription: boolean;
@@ -49,6 +49,14 @@ export interface ModuleToggles {
   showMoonPhase: boolean;
   showUvIndex: boolean;
   showAirQuality: boolean;
+
+  // Map layers
+  mapLayerPrecipitation: boolean;
+  mapLayerTemperature: boolean;
+  mapLayerWind: boolean;
+  mapLayerPressure: boolean;
+  mapLayerSnowDepth: boolean;
+  mapLayerAirQuality: boolean;
 
   // Conditional behavior & optional features
   hideUvOnHomeWhenLow: boolean;
@@ -204,29 +212,4 @@ export interface UnifiedDay {
   aqiMax: number | null;
   parts: DayPartSummary[];
   yearsSampled?: number;
-}
-
-export interface CityPinWeather {
-  id: string;
-  name: string;
-  latitude: number;
-  longitude: number;
-  temperature: number;
-  weatherCode: number | null;
-  isDay: boolean;
-}
-
-export interface CityPinSnapshot {
-  temperature: number;
-  weatherCode: number | null;
-  isDay: boolean;
-}
-
-export interface CityPinSeries {
-  id: string;
-  name: string;
-  latitude: number;
-  longitude: number;
-  current: CityPinSnapshot | null;
-  hourlyByUtcHour: Record<string, CityPinSnapshot>;
 }

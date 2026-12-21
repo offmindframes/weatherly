@@ -15,18 +15,26 @@ interface ToggleRowSpec {
 }
 
 const TAB_TOGGLES: ToggleRowSpec[] = [
-  { key: 'tabMap', label: 'Вкладка «Карта»', desc: 'Карта с 5 слоями Open-Meteo (осадки, t°, ветер, давление, снег)' },
-  { key: 'tabTenDay', label: 'Вкладка «На 10 дней»', desc: 'График с двумя кривыми и подробные карточки по дням' },
+  { key: 'tabMap', label: 'Вкладка «Карта»', desc: 'Интерактивная погодная карта Open-Meteo' },
   { key: 'tabThirtyDay', label: 'Вкладка «30 дней»', desc: 'Календарь Пн–Вс. При выключении не запрашивает архив ERA5' },
   { key: 'tabUv', label: 'Вкладка «УФ-индекс»', desc: 'Персонажи, почасовые столбики и шкала. При выключении не грузит УФ' },
+];
+
+const MAP_LAYER_TOGGLES: ToggleRowSpec[] = [
+  { key: 'mapLayerPrecipitation', label: 'Осадки', desc: 'Интенсивность дождя и снега (мм/ч)' },
+  { key: 'mapLayerTemperature', label: 'Температура', desc: 'Температура воздуха на высоте 2 м' },
+  { key: 'mapLayerWind', label: 'Ветер', desc: 'Скорость ветра и анимация частиц' },
+  { key: 'mapLayerPressure', label: 'Давление', desc: 'Атмосферное давление и изобары' },
+  { key: 'mapLayerSnowDepth', label: 'Глубина снега', desc: 'Толщина снежного покрова (см)' },
+  { key: 'mapLayerAirQuality', label: 'Воздух (PM2.5)', desc: 'Загрязнение воздуха по модели CAMS Global' },
 ];
 
 const HOME_TOGGLES: ToggleRowSpec[] = [
   { key: 'homeMiniMap', label: 'Мини-карта в шапке Главной', desc: 'Живой слой осадков над текущим городом' },
   { key: 'homeHourly', label: 'Почасовая лента', desc: 'Ближайшие 24 часа под текущей температурой' },
   { key: 'homeWellness', label: 'Сетка «Погода и самочувствие»', desc: 'Все включённые виджеты без горизонтального скролла' },
-  { key: 'homeTenDayChart', label: 'График на 10 дней на Главной', desc: 'Превью кривых День / Ночь с переходом по клику' },
-  { key: 'homeTodayCard', label: 'Подробная карточка «Сегодня»', desc: 'Утром / Днём / Вечером / Ночью и световой день' },
+  { key: 'homeTenDayChart', label: 'График на 10 дней на Главной', desc: 'Превью кривых День / Ночь с переходом по клику к карточке' },
+  { key: 'homeDayCards', label: 'Подробный прогноз на 10 дней', desc: 'Лента карточек Утром / Днём / Вечером / Ночью и световой день' },
 ];
 
 const METRIC_TOGGLES: ToggleRowSpec[] = [
@@ -187,6 +195,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, onUpdate }
       </section>
 
       {renderToggleGroup('Разделы навигации', 'Скрой ненужные вкладки из меню', TAB_TOGGLES)}
+      {renderToggleGroup('Слои на карте', 'Выбирай, какие погодные слои показывать в разделе «Карта»', MAP_LAYER_TOGGLES)}
       {renderToggleGroup('Блоки на Главной', 'Собери свой главный экран', HOME_TOGGLES)}
       {renderToggleGroup('Метрики и колонки', 'Действует сразу везде: в таблицах, карточках и hover-поповере', METRIC_TOGGLES)}
       {renderToggleGroup('Дополнительно', 'Сезонное поведение и необязательные фичи', EXTRA_TOGGLES)}

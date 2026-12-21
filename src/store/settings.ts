@@ -13,7 +13,6 @@ const LEGACY_CITY_IDS: Record<string, string> = {
 
 export const DEFAULT_TOGGLES: ModuleToggles = {
   tabMap: true,
-  tabTenDay: true,
   tabThirtyDay: true,
   tabUv: true,
 
@@ -21,7 +20,7 @@ export const DEFAULT_TOGGLES: ModuleToggles = {
   homeHourly: true,
   homeWellness: true,
   homeTenDayChart: true,
-  homeTodayCard: true,
+  homeDayCards: true,
 
   showDescription: true,
   showFeelsLike: true,
@@ -35,6 +34,13 @@ export const DEFAULT_TOGGLES: ModuleToggles = {
   showMoonPhase: false,
   showUvIndex: true,
   showAirQuality: true,
+
+  mapLayerPrecipitation: true,
+  mapLayerTemperature: true,
+  mapLayerWind: true,
+  mapLayerPressure: true,
+  mapLayerSnowDepth: true,
+  mapLayerAirQuality: true,
 
   hideUvOnHomeWhenLow: false,
   enableGeolocation: false,
@@ -78,33 +84,37 @@ export const DEFAULT_CITIES: City[] = [
   },
 ];
 
-export const MAP_REFERENCE_CITIES: City[] = [
-  ...DEFAULT_CITIES,
-  { id: 'ref-nsk', name: 'Новосибирск', latitude: 55.0415, longitude: 82.9346 },
-  { id: 'ref-ekb', name: 'Екатеринбург', latitude: 56.8519, longitude: 60.6122 },
-  { id: 'ref-nng', name: 'Нижний Новгород', latitude: 56.3287, longitude: 44.002 },
-  { id: 'ref-sam', name: 'Самара', latitude: 53.2001, longitude: 50.15 },
-  { id: 'ref-rnd', name: 'Ростов-на-Дону', latitude: 47.2313, longitude: 39.7233 },
-  { id: 'ref-krd', name: 'Краснодар', latitude: 45.0448, longitude: 38.976 },
-  { id: 'ref-sch', name: 'Сочи', latitude: 43.5992, longitude: 39.7257 },
-  { id: 'ref-vlg', name: 'Волгоград', latitude: 48.7194, longitude: 44.5018 },
-  { id: 'ref-vrn', name: 'Воронеж', latitude: 51.672, longitude: 39.1843 },
-  { id: 'ref-kgd', name: 'Калининград', latitude: 54.7065, longitude: 20.511 },
-  { id: 'ref-mmk', name: 'Мурманск', latitude: 68.9792, longitude: 33.0925 },
-  { id: 'ref-arh', name: 'Архангельск', latitude: 64.5401, longitude: 40.5433 },
-  { id: 'ref-prm', name: 'Пермь', latitude: 58.0105, longitude: 56.2502 },
-  { id: 'ref-ufa', name: 'Уфа', latitude: 54.7431, longitude: 55.9678 },
-  { id: 'ref-krs', name: 'Красноярск', latitude: 56.0184, longitude: 92.8672 },
-  { id: 'ref-irk', name: 'Иркутск', latitude: 52.2978, longitude: 104.2964 },
-  { id: 'ref-vvo', name: 'Владивосток', latitude: 43.1056, longitude: 131.8735 },
-  { id: 'ref-hlk', name: 'Хельсинки', latitude: 60.1695, longitude: 24.9354 },
-  { id: 'ref-mns', name: 'Минск', latitude: 53.9, longitude: 27.5667 },
-  { id: 'ref-tll', name: 'Таллин', latitude: 59.437, longitude: 24.7535 },
-  { id: 'ref-ptz', name: 'Петрозаводск', latitude: 61.7849, longitude: 34.3469 },
-  { id: 'ref-psk', name: 'Псков', latitude: 57.8136, longitude: 28.3496 },
-  { id: 'ref-vng', name: 'Великий Новгород', latitude: 58.5213, longitude: 31.271 },
-  { id: 'ref-yar', name: 'Ярославль', latitude: 57.6299, longitude: 39.8737 },
-  { id: 'ref-tve', name: 'Тверь', latitude: 56.8587, longitude: 35.9176 },
+export const ONBOARDING_CITIES: City[] = [
+  DEFAULT_CITIES[1], // Москва
+  DEFAULT_CITIES[0], // Санкт-Петербург
+  DEFAULT_CITIES[2], // Казань
+  {
+    id: 'om-1496747',
+    name: 'Новосибирск',
+    region: 'Новосибирская область',
+    country: 'Россия',
+    latitude: 55.0415,
+    longitude: 82.9346,
+    timezone: 'Asia/Novosibirsk',
+  },
+  {
+    id: 'om-1486209',
+    name: 'Екатеринбург',
+    region: 'Свердловская область',
+    country: 'Россия',
+    latitude: 56.8519,
+    longitude: 60.6122,
+    timezone: 'Asia/Yekaterinburg',
+  },
+  {
+    id: 'om-491422',
+    name: 'Сочи',
+    region: 'Краснодарский край',
+    country: 'Россия',
+    latitude: 43.5992,
+    longitude: 39.7257,
+    timezone: 'Europe/Moscow',
+  },
 ];
 
 export function isSameCity(a: City, b: City): boolean {
@@ -234,6 +244,9 @@ export function loadSettings(): AppSettings {
         toggles[key] = rawToggles[key];
       }
     }
+    if (typeof rawToggles.homeDayCards !== 'boolean' && typeof rawToggles.homeTodayCard === 'boolean') {
+      toggles.homeDayCards = rawToggles.homeTodayCard;
+    }
     return {
       theme: parsed.theme === 'light' ? 'light' : 'dark',
       tempUnit: parsed.tempUnit === 'f' ? 'f' : 'c',
@@ -274,7 +287,18 @@ export function saveFavorites(favorites: City[]): boolean {
   return safeSetLocalStorageItem(FAVORITES_KEY, JSON.stringify(favorites));
 }
 
-export function loadActiveCity(favorites: City[]): City {
+export function hasSavedFavorites(): boolean {
+  try {
+    const raw = localStorage.getItem(FAVORITES_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.some((item) => isValidCity(item));
+  } catch {
+    return false;
+  }
+}
+
+export function loadSavedActiveCity(favorites: City[]): City | null {
   try {
     const raw = localStorage.getItem(ACTIVE_CITY_KEY);
     if (raw) {
@@ -288,7 +312,7 @@ export function loadActiveCity(favorites: City[]): City {
   } catch {
     // ignore
   }
-  return favorites[0] ?? DEFAULT_CITIES[0];
+  return null;
 }
 
 export function saveActiveCity(city: City): boolean {

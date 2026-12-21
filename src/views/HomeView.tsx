@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import {
   Droplets,
   Gauge,
@@ -45,6 +45,9 @@ interface HomeViewProps {
   upcomingDays: UnifiedDay[];
   today: UnifiedDay | undefined;
   settings: AppSettings;
+  focusedDate: string | null;
+  focusSeq: number;
+  onClearFocus: () => void;
   onOpenMap: () => void;
   onNavigate: (view: ViewId) => void;
   onSelectDay: (date: string) => void;
@@ -59,6 +62,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
   upcomingDays,
   today,
   settings,
+  focusedDate,
+  focusSeq,
+  onClearFocus,
   onOpenMap,
   onNavigate,
   onSelectDay,
@@ -68,6 +74,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const cur = forecast.current;
   const todayIso = cur.time.slice(0, 10);
   const wmo = describeWmo(cur.weatherCode);
+  const tenDays = upcomingDays.slice(0, 10);
+
+  useEffect(() => {
+    if (!focusedDate) return;
+    const el = document.getElementById(`day-card-${focusedDate}`);
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+    const timer = window.setTimeout(onClearFocus, 1800);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [focusedDate, focusSeq, onClearFocus]);
 
   const currentHourIso = cur.time.slice(0, 13);
   const foundStartIdx = forecast.hourly.findIndex((h) => h.time.slice(0, 13) >= currentHourIso);
@@ -362,18 +381,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
       )}
 
       {/* 10-day spline chart preview */}
-      {toggles.homeTenDayChart && upcomingDays.length > 0 && (
+      {toggles.homeTenDayChart && tenDays.length > 0 && (
         <section className="card section-card">
           <div className="section-header">
-            <h2>Прогноз на 10 дней</h2>
-            {toggles.tabTenDay && (
-              <button type="button" className="text-link" onClick={() => onNavigate('ten-day')}>
-                Подробнее →
-              </button>
-            )}
+            <div>
+              <h2>Прогноз на 10 дней</h2>
+              {toggles.homeDayCards && (
+                <p className="section-sub">Нажми на день на графике, чтобы перейти к его карточке</p>
+              )}
+            </div>
           </div>
           <TenDayChart
-            days={upcomingDays}
+            days={tenDays}
             settings={settings}
             compact
             onSelectDay={onSelectDay}
@@ -382,13 +401,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </section>
       )}
 
-      {/* Today detailed card */}
-      {toggles.homeTodayCard && today && (
-        <DayPartCard
-          day={today}
-          settings={settings}
-          nowTimeIso={cur.time}
-        />
+      {/* 10-day detailed cards feed */}
+      {toggles.homeDayCards && tenDays.length > 0 && (
+        <div className="day-cards-list">
+          {tenDays.map((day) => (
+            <DayPartCard
+              key={day.date}
+              domId={`day-card-${day.date}`}
+              day={day}
+              settings={settings}
+              nowTimeIso={cur.time}
+              highlighted={focusedDate === day.date}
+            />
+          ))}
+        </div>
       )}
     </div>
   );

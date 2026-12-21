@@ -142,10 +142,17 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
                     const isPast = date < todayIso;
                     const isToday = date === todayIso;
                     const isClimate = day?.source === 'climate-avg';
-                    const isClickable = upcomingTenSet.has(date) && settings.toggles.tabTenDay;
+                    const isClickable = upcomingTenSet.has(date) && settings.toggles.homeDayCards;
                     const isWeekend = dIdx >= 5;
                     const dateNum = Number(date.slice(8, 10));
-                    const label = dateNum === 1 ? formatDayMonthShort(date) : String(dateNum);
+                    const labelFull = dateNum === 1 ? formatDayMonthShort(date) : String(dateNum);
+                    const labelShort = String(dateNum);
+                    const showArchiveSkeleton = archiveLoading && !day && !isPast;
+                    const precipText =
+                      day && settings.toggles.showPrecipitation && day.precipitationSum != null && day.precipitationSum >= 0.2
+                        ? formatPrecip(day.precipitationSum)
+                        : null;
+                    const precipNum = precipText ? precipText.replace(/\s*мм$/, '') : null;
 
                     return (
                       <button
@@ -158,6 +165,7 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
                           isToday ? 'is-today' : '',
                           isClimate ? 'is-climate' : '',
                           isClickable ? 'is-clickable' : '',
+                          showArchiveSkeleton ? 'is-skeleton' : '',
                         ]
                           .filter(Boolean)
                           .join(' ')}
@@ -172,8 +180,13 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
                                 <span className="cal-today-full">Сегодня</span>
                                 <span className="cal-today-short">Сег.</span>
                               </>
+                            ) : dateNum === 1 ? (
+                              <>
+                                <span className="cal-month-full">{labelFull}</span>
+                                <span className="cal-month-short">{labelShort}</span>
+                              </>
                             ) : (
-                              label
+                              labelFull
                             )}
                           </span>
                           {isClimate && <span className="cal-climate-tag">ср.</span>}
@@ -185,11 +198,17 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
                               <span className="day-temp">{formatTemp(day.dayTemp, settings.tempUnit)}</span>
                               <span className="night-temp">{formatTemp(day.nightTemp, settings.tempUnit)}</span>
                             </div>
-                            {settings.toggles.showPrecipitation &&
-                              day.precipitationSum != null &&
-                              day.precipitationSum >= 0.2 && (
-                                <div className="cal-precip">{formatPrecip(day.precipitationSum)}</div>
-                              )}
+                            {precipNum && (
+                              <div className="cal-precip" title={precipText ?? undefined}>
+                                {precipNum}
+                                <span className="cal-precip-unit"> мм</span>
+                              </div>
+                            )}
+                          </div>
+                        ) : showArchiveSkeleton ? (
+                          <div className="cal-cell-skeleton" aria-hidden="true">
+                            <span className="cal-skel-bar is-icon" />
+                            <span className="cal-skel-bar is-temp" />
                           </div>
                         ) : (
                           <div className="cal-cell-empty">—</div>

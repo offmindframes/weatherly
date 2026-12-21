@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CalendarDays,
   CalendarRange,
   Home,
   Map as MapIcon,
@@ -10,6 +9,7 @@ import {
   Sun,
   SunMedium,
 } from 'lucide-react';
+import { CityOnboarding } from './components/CityOnboarding';
 import { CitySearch } from './components/CitySearch';
 import { DayHoverPopover } from './components/DayHoverPopover';
 import { WeatherMap } from './components/WeatherMap';
@@ -25,9 +25,10 @@ import {
   getCurrentHourPrefixInTimezone,
 } from './services/openMeteo';
 import {
+  hasSavedFavorites,
   isSameCity,
-  loadActiveCity,
   loadFavorites,
+  loadSavedActiveCity,
   loadSettings,
   saveActiveCity,
   saveFavorites,
@@ -46,7 +47,6 @@ import {
 import { buildUnifiedDays } from './utils/forecastTransforms';
 import { HomeView } from './views/HomeView';
 import { SettingsView } from './views/SettingsView';
-import { TenDayView } from './views/TenDayView';
 import { ThirtyDayView } from './views/ThirtyDayView';
 import { UvIndexView } from './views/UvIndexView';
 
@@ -58,13 +58,13 @@ interface CityBound<T> {
 export function App() {
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [favorites, setFavorites] = useState<City[]>(() => loadFavorites());
-  const [activeCity, setActiveCity] = useState<City>(() => loadActiveCity(favorites));
+  const [activeCity, setActiveCity] = useState<City | null>(() => loadSavedActiveCity(favorites));
   const [view, setView] = useState<ViewId>('home');
-  const [focusedDate, setFocusedDate] = useState<string | null>(null);
+  const [focusedDay, setFocusedDay] = useState<{ date: string; seq: number } | null>(null);
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
 
   const [forecastEntry, setForecastEntry] = useState<CityBound<ForecastData> | null>(null);
-  const [forecastLoading, setForecastLoading] = useState(true);
+  const [forecastLoading, setForecastLoading] = useState(() => activeCity !== null);
   const [forecastErrorEntry, setForecastErrorEntry] = useState<CityBound<string> | null>(null);
 
   const [aqEntry, setAqEntry] = useState<CityBound<AirQualityData> | null>(null);
@@ -83,23 +83,23 @@ export function App() {
   const marineCtrlRef = useRef<AbortController | null>(null);
   const marineReqIdRef = useRef(0);
 
-  const activeCityKey = coordKey(activeCity.latitude, activeCity.longitude);
+  const activeCityKey = activeCity ? coordKey(activeCity.latitude, activeCity.longitude) : '';
 
-  const forecast = forecastEntry?.cityKey === activeCityKey ? forecastEntry.data : null;
+  const forecast = activeCity && forecastEntry?.cityKey === activeCityKey ? forecastEntry.data : null;
   const forecastError =
-    forecastErrorEntry?.cityKey === activeCityKey ? forecastErrorEntry.data : null;
-  const airQuality = aqEntry?.cityKey === activeCityKey ? aqEntry.data : null;
-  const marine = marineEntry?.cityKey === activeCityKey ? marineEntry.data : null;
-  const archiveDays = archiveEntry?.cityKey === activeCityKey ? archiveEntry.data : null;
+    activeCity && forecastErrorEntry?.cityKey === activeCityKey ? forecastErrorEntry.data : null;
+  const airQuality = activeCity && aqEntry?.cityKey === activeCityKey ? aqEntry.data : null;
+  const marine = activeCity && marineEntry?.cityKey === activeCityKey ? marineEntry.data : null;
+  const archiveDays = activeCity && archiveEntry?.cityKey === activeCityKey ? archiveEntry.data : null;
   const archiveError =
-    archiveErrorEntry?.cityKey === activeCityKey ? archiveErrorEntry.data : null;
+    activeCity && archiveErrorEntry?.cityKey === activeCityKey ? archiveErrorEntry.data : null;
 
-  // Reset scroll position and stale ten-day focus when switching top-level views (M16)
+  // Reset scroll position and stale day focus when switching top-level views (M16)
   useEffect(() => {
-    if (view !== 'ten-day') {
-      setFocusedDate(null);
+    if (view !== 'home') {
+      setFocusedDay(null);
     }
-    if (view === 'ten-day' && focusedDate) return;
+    if (view === 'home' && focusedDay) return;
     if (contentScrollRef.current) {
       contentScrollRef.current.scrollTop = 0;
     }
@@ -138,13 +138,15 @@ export function App() {
   }, [settings]);
 
   useEffect(() => {
+    if (!activeCity) return;
     const ok = saveFavorites(favorites);
     if (!ok) {
       setStorageWarning('Не удалось сохранить избранные города — локальное хранилище переполнено.');
     }
-  }, [favorites]);
+  }, [favorites, activeCity]);
 
   useEffect(() => {
+    if (!activeCity) return;
     const ok = saveActiveCity(activeCity);
     if (!ok) {
       setStorageWarning('Не удалось сохранить выбранный город — локальное хранилище переполнено.');
@@ -156,7 +158,6 @@ export function App() {
     const t = settings.toggles;
     if (
       (view === 'map' && !t.tabMap) ||
-      (view === 'ten-day' && !t.tabTenDay) ||
       (view === 'thirty-day' && !t.tabThirtyDay) ||
       (view === 'uv' && !t.tabUv)
     ) {
@@ -167,12 +168,17 @@ export function App() {
   const needsUv = settings.toggles.tabUv || settings.toggles.showUvIndex;
   const needsAirQuality = settings.toggles.showAirQuality;
   const needsMarine = settings.toggles.showWaterTemp;
-  const needsArchive = settings.toggles.tabThirtyDay && view === 'thirty-day';
+  const needsArchive = Boolean(activeCity) && settings.toggles.tabThirtyDay && view === 'thirty-day';
 
   // Unified forecast fetcher (automatic + manual share one AbortController & request ID: H4, H5)
   const runForecastFetch = useCallback(
     async (force = false) => {
       forecastCtrlRef.current?.abort();
+      if (!activeCity) {
+        forecastCtrlRef.current = null;
+        setForecastLoading(false);
+        return;
+      }
       const ctrl = new AbortController();
       forecastCtrlRef.current = ctrl;
       const reqId = ++forecastReqIdRef.current;
@@ -203,16 +209,16 @@ export function App() {
         }
       }
     },
-    [activeCity.latitude, activeCity.longitude, activeCityKey, needsUv]
+    [activeCity?.latitude, activeCity?.longitude, activeCityKey, needsUv]
   );
 
   // Unified Air Quality fetcher (strict API gating + abort safety: H4, H6)
   const runAirQualityFetch = useCallback(
     async (force = false) => {
       aqCtrlRef.current?.abort();
-      if (!needsAirQuality) {
+      if (!activeCity || !needsAirQuality) {
         aqCtrlRef.current = null;
-        setAqEntry(null);
+        if (!needsAirQuality) setAqEntry(null);
         return;
       }
       const ctrl = new AbortController();
@@ -231,16 +237,16 @@ export function App() {
         // Keep previously loaded valid data for the same city if refresh fails
       }
     },
-    [activeCity.latitude, activeCity.longitude, activeCityKey, needsAirQuality]
+    [activeCity?.latitude, activeCity?.longitude, activeCityKey, needsAirQuality]
   );
 
   // Unified Marine water temperature fetcher (strict API gating + no error cache poisoning: H4, H6, H7)
   const runMarineFetch = useCallback(
     async (force = false) => {
       marineCtrlRef.current?.abort();
-      if (!needsMarine) {
+      if (!activeCity || !needsMarine) {
         marineCtrlRef.current = null;
-        setMarineEntry(null);
+        if (!needsMarine) setMarineEntry(null);
         return;
       }
       const ctrl = new AbortController();
@@ -259,7 +265,7 @@ export function App() {
         // Keep previously loaded valid data for the same city; never fabricate available:false
       }
     },
-    [activeCity.latitude, activeCity.longitude, activeCityKey, needsMarine]
+    [activeCity?.latitude, activeCity?.longitude, activeCityKey, needsMarine]
   );
 
   useEffect(() => {
@@ -340,15 +346,15 @@ export function App() {
   ]);
 
   // Fetch 10-year ERA5 archive averages ONLY when 30-day tab is opened and forecast matches active city (H4)
+  const forecastTodayIso = forecast?.current.time.slice(0, 10) ?? '';
+  const forecastLastDateIso = forecast?.daily[forecast.daily.length - 1]?.date ?? '';
+
   useEffect(() => {
-    if (!needsArchive || !forecast) {
+    if (!activeCity || !needsArchive || !forecastTodayIso || !forecastLastDateIso) {
       setArchiveLoading(false);
       return;
     }
-    const todayIso = forecast.current.time.slice(0, 10);
-    const lastForecastIso = forecast.daily[forecast.daily.length - 1]?.date;
-    if (!lastForecastIso) return;
-    const targetDates = computeTargetArchiveDates(todayIso, lastForecastIso);
+    const targetDates = computeTargetArchiveDates(forecastTodayIso, forecastLastDateIso);
     if (targetDates.length === 0) return;
 
     const targetKey = activeCityKey;
@@ -377,7 +383,7 @@ export function App() {
         if (!ctrl.signal.aborted) setArchiveLoading(false);
       });
     return () => ctrl.abort();
-  }, [needsArchive, forecast, activeCity.latitude, activeCity.longitude, activeCityKey]);
+  }, [needsArchive, forecastTodayIso, forecastLastDateIso, activeCity?.latitude, activeCity?.longitude, activeCityKey]);
 
   const allDays = useMemo(() => {
     if (!forecast) return [];
@@ -404,7 +410,20 @@ export function App() {
   const handleSelectCity = useCallback((city: City) => {
     setActiveCity(city);
     setHovered(null);
-    setFocusedDate(null);
+    setFocusedDay(null);
+  }, []);
+
+  const handleCompleteOnboarding = useCallback((city: City) => {
+    setFavorites((prev) => {
+      if (!hasSavedFavorites()) {
+        return [city];
+      }
+      return prev.some((f) => isSameCity(f, city)) ? prev : [city, ...prev];
+    });
+    setActiveCity(city);
+    setHovered(null);
+    setFocusedDay(null);
+    setView('home');
   }, []);
 
   // Unified city matching for favorites (prevents duplicate default cities: M5)
@@ -418,19 +437,19 @@ export function App() {
     });
   }, []);
 
-  // Only set focusedDate when ten-day tab is actually enabled (M16)
+  // Jump to day card on Home when 10-day cards feed is enabled
   const handleSelectDayToDetail = useCallback(
     (date: string) => {
       setHovered(null);
-      if (!settings.toggles.tabTenDay) return;
-      setFocusedDate(date);
-      setView('ten-day');
+      if (!settings.toggles.homeDayCards) return;
+      setFocusedDay((prev) => ({ date, seq: (prev?.seq ?? 0) + 1 }));
+      setView('home');
     },
-    [settings.toggles.tabTenDay]
+    [settings.toggles.homeDayCards]
   );
 
   const handleClearFocus = useCallback(() => {
-    setFocusedDate(null);
+    setFocusedDay(null);
   }, []);
 
   const handleHoverDay = useCallback((day: UnifiedDay | null, rect: DOMRect | null) => {
@@ -447,13 +466,24 @@ export function App() {
   const navItems: Array<{ id: ViewId; label: string; icon: React.ReactNode; visible: boolean }> = [
     { id: 'home', label: 'Главная', icon: <Home size={18} />, visible: true },
     { id: 'map', label: 'Карта', icon: <MapIcon size={18} />, visible: settings.toggles.tabMap },
-    { id: 'ten-day', label: 'На 10 дней', icon: <CalendarDays size={18} />, visible: settings.toggles.tabTenDay },
     { id: 'thirty-day', label: '30 дней', icon: <CalendarRange size={18} />, visible: settings.toggles.tabThirtyDay },
     { id: 'uv', label: 'УФ-индекс', icon: <SunMedium size={18} />, visible: settings.toggles.tabUv },
     { id: 'settings', label: 'Настройки', icon: <Settings size={18} />, visible: true },
   ];
 
   const visibleNav = navItems.filter((n) => n.visible);
+
+  if (!activeCity) {
+    return (
+      <CityOnboarding
+        theme={settings.theme}
+        onToggleTheme={() =>
+          setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))
+        }
+        onSelectCity={handleCompleteOnboarding}
+      />
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -564,7 +594,6 @@ export function App() {
           {view === 'map' ? (
             <WeatherMap
               activeCity={activeCity}
-              favorites={favorites}
               settings={settings}
               timeZone={forecast?.timezone ?? activeCity.timezone}
             />
@@ -592,18 +621,11 @@ export function App() {
               upcomingDays={upcomingDays}
               today={today}
               settings={settings}
+              focusedDate={focusedDay?.date ?? null}
+              focusSeq={focusedDay?.seq ?? 0}
+              onClearFocus={handleClearFocus}
               onOpenMap={() => setView('map')}
               onNavigate={setView}
-              onSelectDay={handleSelectDayToDetail}
-              onHoverDay={handleHoverDay}
-            />
-          ) : view === 'ten-day' ? (
-            <TenDayView
-              days={upcomingDays}
-              settings={settings}
-              nowTimeIso={forecast.current.time}
-              focusedDate={focusedDate}
-              onClearFocus={handleClearFocus}
               onSelectDay={handleSelectDayToDetail}
               onHoverDay={handleHoverDay}
             />
