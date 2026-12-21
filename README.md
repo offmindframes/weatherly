@@ -1,6 +1,9 @@
 # Weatherly
 
-A minimalist, modular weather app (Web / PWA + Desktop via Tauri 2) powered by open data from **Open-Meteo** and vector maps from **OpenFreeMap**.
+A minimalist, modular weather app powered by open data from **Open-Meteo** and vector maps from **OpenFreeMap**.
+
+- **Web / PWA:** [offmindframes.github.io/weatherly](https://offmindframes.github.io/weatherly/) — runs directly in the browser and can be installed as a PWA.
+- **Native apps:** **Windows, Linux, macOS, and Android** (built with Tauri 2) — download from [GitHub Releases](https://github.com/offmindframes/weatherly/releases).
 
 ## Features
 
