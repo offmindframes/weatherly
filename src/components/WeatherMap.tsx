@@ -1,12 +1,19 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Pause, Play } from 'lucide-react';
+import { getValueFromLatLong } from '@openmeteo/weather-map-layer';
+import { ChevronLeft, ChevronRight, Pause, Play, X } from 'lucide-react';
 import * as maplibregl from 'maplibre-gl';
-import { ensureOmProtocol, getBaseStyleUrl, syncOmBoundsFromMap } from '../services/mapProtocol';
-import { fetchCityPinsSeries, resolveCityPinsForTime } from '../services/openMeteo';
+import {
+  ensureOmProtocol,
+  getBaseStyleUrl,
+  prefetchOmVariable,
+  syncOmBoundsFromMap,
+} from '../services/mapProtocol';
 import {
   buildLegendForLayer,
+  buildOmFileUrl,
   buildOmLayerUrl,
   customizeBasemapStyle,
+  ensureManifestForLayer,
   fetchSpatialManifests,
   fetchWindGridField,
   findClosestValidTimeIndex,
@@ -17,13 +24,11 @@ import {
   SpatialModelManifest,
   WindGridField,
 } from '../services/openMeteoMap';
-import { isSameCity, MAP_REFERENCE_CITIES } from '../store/settings';
-import { AppSettings, City, CityPinSeries, MapLayerId } from '../types/weather';
-import { formatTemp } from '../utils/format';
+import { AppSettings, City, MapLayerId, ModuleToggles } from '../types/weather';
+import { formatPressure, formatTemp, formatWind, windDirectionLabel } from '../utils/format';
 
 interface WeatherMapProps {
   activeCity: City;
-  favorites: City[];
   settings: AppSettings;
   timeZone?: string;
 }
@@ -39,6 +44,8 @@ interface WeatherFrameGroup {
   id: number;
   layerId: MapLayerId;
   validTime: string;
+  modelId: string;
+  omUrl: string;
   rasterSourceId: string;
   rasterLayerId: string;
   contourSourceId?: string;
@@ -46,6 +53,16 @@ interface WeatherFrameGroup {
   loadedTiles: number;
   erroredTiles: number;
   fatalSourceError: boolean;
+}
+
+interface MapPointProbe {
+  lng: number;
+  lat: number;
+  screenX: number;
+  screenY: number;
+  layerId: MapLayerId;
+  value: number;
+  direction?: number;
 }
 
 function getEffectiveTimeZone(timeZone?: string): { tz: string; isExplicitUtc: boolean } {
@@ -109,6 +126,67 @@ function formatTimelineDay(iso: string, timeZone?: string): string {
   }).format(d);
 }
 
+function formatProbeValue(
+  layerId: MapLayerId,
+  value: number,
+  direction: number | undefined,
+  settings: AppSettings
+): string {
+  switch (layerId) {
+    case 'temperature':
+      return formatTemp(value, settings.tempUnit);
+    case 'wind': {
+      const speed = formatWind(value, settings.windUnit);
+      const dir = direction != null && Number.isFinite(direction) ? windDirectionLabel(direction) : '';
+      return dir ? `${speed} · ${dir}` : speed;
+    }
+    case 'pressure':
+      return formatPressure(value, settings.pressureUnit);
+    case 'snow_depth': {
+      const cm = Math.max(0, value * 100);
+      if (cm < 0.05) return '0 см';
+      if (cm < 10) return `${(Math.round(cm * 10) / 10).toString().replace('.', ',')} см`;
+      return `${Math.round(cm)} см`;
+    }
+    case 'air_quality': {
+      const pm = Math.max(0, value);
+      const num = pm < 10 ? (Math.round(pm * 10) / 10).toString().replace('.', ',') : String(Math.round(pm));
+      const level =
+        pm <= 10
+          ? 'Отличное'
+          : pm <= 20
+            ? 'Хорошее'
+            : pm <= 25
+              ? 'Умеренное'
+              : pm <= 50
+                ? 'Плохое'
+                : pm <= 75
+                  ? 'Очень плохое'
+                  : 'Опасное';
+      return `${num} мкг/м³ · ${level}`;
+    }
+    default:
+      return '—';
+  }
+}
+
+function isMapLayerEnabled(id: MapLayerId, toggles: ModuleToggles): boolean {
+  switch (id) {
+    case 'precipitation':
+      return toggles.mapLayerPrecipitation;
+    case 'temperature':
+      return toggles.mapLayerTemperature;
+    case 'wind':
+      return toggles.mapLayerWind;
+    case 'pressure':
+      return toggles.mapLayerPressure;
+    case 'snow_depth':
+      return toggles.mapLayerSnowDepth;
+    case 'air_quality':
+      return toggles.mapLayerAirQuality;
+  }
+}
+
 function removeFrameGroup(map: maplibregl.Map, group: WeatherFrameGroup | null): void {
   if (!group) return;
   if (group.contourLayerId && map.getLayer(group.contourLayerId)) {
@@ -127,7 +205,6 @@ function removeFrameGroup(map: maplibregl.Map, group: WeatherFrameGroup | null):
 
 export const WeatherMap: React.FC<WeatherMapProps> = ({
   activeCity,
-  favorites,
   settings,
   timeZone,
 }) => {
@@ -135,16 +212,41 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
-  const markersRef = useRef<maplibregl.Marker[]>([]);
   const themeRef = useRef(settings.theme);
   const windFieldRef = useRef<WindGridField | null>(null);
   const styleReadyRef = useRef(false);
   const frameSeqRef = useRef(0);
   const activeFrameRef = useRef<WeatherFrameGroup | null>(null);
   const pendingFrameRef = useRef<WeatherFrameGroup | null>(null);
+  const retiringFramesRef = useRef<Map<number, { group: WeatherFrameGroup; rafId: number }>>(new Map());
+  const boundsTimerRef = useRef<number | null>(null);
+  const pointerDownRef = useRef<{ x: number; y: number; button: number } | null>(null);
+  const probeSeqRef = useRef(0);
+  const probeCoordsRef = useRef<{ lng: number; lat: number } | null>(null);
 
-  const [layerId, setLayerId] = useState<MapLayerId>('precipitation');
+  const visibleLayers = useMemo(
+    () => MAP_LAYERS.filter((l) => isMapLayerEnabled(l.id, settings.toggles)),
+    [settings.toggles]
+  );
+  const noLayersEnabled = visibleLayers.length === 0;
+
+  const [layerId, setLayerId] = useState<MapLayerId>(
+    () => MAP_LAYERS.find((l) => isMapLayerEnabled(l.id, settings.toggles))?.id ?? 'precipitation'
+  );
+  const [displayedLayerId, setDisplayedLayerId] = useState<MapLayerId>(layerId);
+
+  useEffect(() => {
+    if (visibleLayers.length > 0 && !visibleLayers.some((l) => l.id === layerId)) {
+      setLayerId(visibleLayers[0].id);
+      setSelectedValidTimeIso(null);
+      setIsPlaying(false);
+    }
+  }, [layerId, visibleLayers]);
+  const [displayedModelId, setDisplayedModelId] = useState<string | null>(null);
+  const [hasRenderedFrame, setHasRenderedFrame] = useState(false);
   const [manifests, setManifests] = useState<SpatialModelManifest[]>([]);
+  const [supplementaryLoading, setSupplementaryLoading] = useState(false);
+  const [checkedSupplementaryLayers, setCheckedSupplementaryLayers] = useState<Record<string, boolean>>({});
   const [manifestError, setManifestError] = useState<string | null>(null);
   const [mapInitError, setMapInitError] = useState<string | null>(null);
   const [styleError, setStyleError] = useState<string | null>(null);
@@ -156,14 +258,46 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   const [styleVersion, setStyleVersion] = useState(0);
   const [boundsVersion, setBoundsVersion] = useState(0);
   const [clockTick, setClockTick] = useState(0);
-  const [pinSeries, setPinSeries] = useState<CityPinSeries[]>([]);
+  const [pointProbe, setPointProbe] = useState<MapPointProbe | null>(null);
 
   const activeManifest = useMemo(() => {
     if (manifests.length === 0) return null;
     return resolveManifestForLayer(manifests, layerId);
   }, [manifests, layerId]);
 
-  const layerUnsupported = manifests.length > 0 && activeManifest === null;
+  const needsSupplementaryLookup =
+    manifests.length > 0 && activeManifest === null && !checkedSupplementaryLayers[layerId];
+  const layerUnsupported =
+    manifests.length > 0 &&
+    !supplementaryLoading &&
+    !needsSupplementaryLookup &&
+    activeManifest === null;
+
+  // Lazily fetch supplementary spatial models (e.g. ecmwf_ifs025 for snow_depth) when primary lacks a variable
+  useEffect(() => {
+    if (manifests.length === 0 || activeManifest !== null || checkedSupplementaryLayers[layerId]) {
+      setSupplementaryLoading(false);
+      return;
+    }
+    let alive = true;
+    setSupplementaryLoading(true);
+    ensureManifestForLayer(manifests, layerId)
+      .then((updated) => {
+        if (!alive) return;
+        if (updated.length > manifests.length) {
+          setManifests(updated);
+        }
+      })
+      .finally(() => {
+        if (alive) {
+          setCheckedSupplementaryLayers((prev) => (prev[layerId] ? prev : { ...prev, [layerId]: true }));
+          setSupplementaryLoading(false);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [manifests, activeManifest, layerId, checkedSupplementaryLayers]);
 
   // 36-step window starting 1 step before "now" (default index aligns with current hour, matching MiniMapCard)
   const { timelineSlots, defaultIndex } = useMemo(() => {
@@ -194,24 +328,33 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   const currentValidTime = timelineSlots[timeIndex] ?? null;
   const effectiveShownTime = displayedValidTime ?? currentValidTime;
 
+  // Keep legend synchronized with the actually rendered layer on screen
+  const legendLayerId = hasRenderedFrame ? displayedLayerId : layerId;
   const legend = useMemo(
     () =>
-      buildLegendForLayer(layerId, settings.theme === 'dark', {
+      buildLegendForLayer(legendLayerId, settings.theme === 'dark', {
         temp: settings.tempUnit,
         wind: settings.windUnit,
         pressure: settings.pressureUnit,
       }),
-    [layerId, settings.theme, settings.tempUnit, settings.windUnit, settings.pressureUnit]
+    [legendLayerId, settings.theme, settings.tempUnit, settings.windUnit, settings.pressureUnit]
   );
 
-  // Load spatial manifests and refresh periodically while map remains open (M1, M3)
+  // Load spatial manifests and refresh periodically while map remains open
   useEffect(() => {
     let alive = true;
     const loadManifests = (force = false) => {
       fetchSpatialManifests(force)
         .then((list) => {
           if (!alive) return;
-          setManifests(list);
+          setManifests((prev) => {
+            if (force || prev.length <= list.length) return list;
+            const merged = [...list];
+            for (const m of prev) {
+              if (!merged.some((x) => x.modelId === m.modelId)) merged.push(m);
+            }
+            return merged;
+          });
           setManifestError(null);
           setClockTick((t) => t + 1);
         })
@@ -243,33 +386,53 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     };
   }, []);
 
-  // Load hourly UTC temperature pin series for reference cities + active city + favorites (H10)
-  useEffect(() => {
-    const seen = new Set<string>();
-    const list: City[] = [];
-    for (const c of [activeCity, ...favorites, ...MAP_REFERENCE_CITIES]) {
-      const k = `${c.latitude.toFixed(1)}_${c.longitude.toFixed(1)}`;
-      if (seen.has(k)) continue;
-      seen.add(k);
-      list.push(c);
+  const flushRetiringFrames = useCallback((map: maplibregl.Map) => {
+    for (const { group, rafId } of retiringFramesRef.current.values()) {
+      window.cancelAnimationFrame(rafId);
+      removeFrameGroup(map, group);
     }
-    const ctrl = new AbortController();
-    fetchCityPinsSeries(list.slice(0, 30), ctrl.signal)
-      .then((series) => {
-        if (!ctrl.signal.aborted) setPinSeries(series);
-      })
-      .catch(() => {
-        // non-fatal
+    retiringFramesRef.current.clear();
+  }, []);
+
+  const sampleProbeAt = useCallback(async (lng: number, lat: number) => {
+    const map = mapRef.current;
+    const active = activeFrameRef.current;
+    if (!map || !active || active.layerId === 'precipitation') {
+      probeCoordsRef.current = null;
+      setPointProbe(null);
+      return;
+    }
+
+    const seq = ++probeSeqRef.current;
+    probeCoordsRef.current = { lng, lat };
+
+    try {
+      const res = await getValueFromLatLong(lat, lng, active.omUrl, map.getZoom());
+      if (seq !== probeSeqRef.current || mapRef.current !== map) return;
+      if (!Number.isFinite(res.value)) {
+        probeCoordsRef.current = null;
+        setPointProbe(null);
+        return;
+      }
+      const pt = map.project([lng, lat]);
+      setPointProbe({
+        lng,
+        lat,
+        screenX: pt.x,
+        screenY: pt.y,
+        layerId: active.layerId,
+        value: res.value,
+        direction: res.direction,
       });
-    return () => ctrl.abort();
-  }, [activeCity, favorites]);
+    } catch {
+      if (seq === probeSeqRef.current) {
+        probeCoordsRef.current = null;
+        setPointProbe(null);
+      }
+    }
+  }, []);
 
-  const pins = useMemo(
-    () => resolveCityPinsForTime(pinSeries, effectiveShownTime),
-    [pinSeries, effectiveShownTime]
-  );
-
-  // Initialize MapLibre GL map with WebGL2 failure guard (C1, H1, M2, M15)
+  // Initialize MapLibre GL map locked strictly to 2D (no rotation/pitch)
   useEffect(() => {
     ensureOmProtocol();
     if (!containerRef.current) return;
@@ -283,7 +446,13 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
         zoom: 5.4,
         minZoom: 2.2,
         maxZoom: 12,
+        bearing: 0,
+        pitch: 0,
+        minPitch: 0,
+        maxPitch: 0,
+        dragRotate: false,
         pitchWithRotate: false,
+        touchPitch: false,
         attributionControl: { compact: true },
       });
     } catch (err) {
@@ -295,28 +464,86 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       return;
     }
 
+    map.touchZoomRotate.disableRotation();
+    map.keyboard.disableRotation();
+
     setMapInitError(null);
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     mapRef.current = map;
     themeRef.current = settings.theme;
     styleReadyRef.current = false;
 
+    const collapseMobileAttribution = () => {
+      if (window.innerWidth > 720) return;
+      const attrib = containerRef.current?.querySelector('.maplibregl-ctrl-attrib');
+      if (!attrib) return;
+      attrib.classList.remove('maplibregl-compact-show');
+      attrib.removeAttribute('open');
+      if ('open' in attrib) {
+        (attrib as HTMLDetailsElement).open = false;
+      }
+    };
+    collapseMobileAttribution();
+
     const onStyleLoad = () => {
       styleReadyRef.current = true;
       setStyleError(null);
       activeFrameRef.current = null;
       pendingFrameRef.current = null;
+      retiringFramesRef.current.clear();
+      setHasRenderedFrame(false);
       customizeBasemapStyle(map);
       syncOmBoundsFromMap(map);
+      collapseMobileAttribution();
       setStyleVersion((v) => v + 1);
+    };
+
+    const onMove = () => {
+      if (map.getBearing() !== 0) map.setBearing(0);
+      if (map.getPitch() !== 0) map.setPitch(0);
+      const coords = probeCoordsRef.current;
+      if (coords) {
+        const pt = map.project([coords.lng, coords.lat]);
+        setPointProbe((prev) => (prev ? { ...prev, screenX: pt.x, screenY: pt.y } : null));
+      }
+    };
+
+    const onMoveStart = () => {
+      if (boundsTimerRef.current !== null) {
+        window.clearTimeout(boundsTimerRef.current);
+        boundsTimerRef.current = null;
+      }
     };
 
     const onMoveEnd = () => {
       if (!styleReadyRef.current) return;
-      const expanded = syncOmBoundsFromMap(map);
-      if (expanded) {
-        setBoundsVersion((v) => v + 1);
+      if (boundsTimerRef.current !== null) {
+        window.clearTimeout(boundsTimerRef.current);
       }
+      boundsTimerRef.current = window.setTimeout(() => {
+        boundsTimerRef.current = null;
+        if (!styleReadyRef.current || mapRef.current !== map) return;
+        const expanded = syncOmBoundsFromMap(map);
+        if (expanded) {
+          setBoundsVersion((v) => v + 1);
+        }
+      }, 240);
+    };
+
+    const onPointerDown = (ev: PointerEvent) => {
+      pointerDownRef.current = { x: ev.clientX, y: ev.clientY, button: ev.button };
+    };
+
+    const onMapClick = (e: maplibregl.MapMouseEvent) => {
+      const orig = e.originalEvent as MouseEvent | undefined;
+      if (orig && orig.button !== 0) return;
+      const down = pointerDownRef.current;
+      if (down && orig) {
+        if (down.button !== 0) return;
+        const dist = Math.hypot(orig.clientX - down.x, orig.clientY - down.y);
+        if (dist > 5) return;
+      }
+      void sampleProbeAt(e.lngLat.lng, e.lngLat.lat);
     };
 
     const onMapError = (e: maplibregl.ErrorEvent & { sourceId?: string; tile?: unknown }) => {
@@ -337,7 +564,6 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
         (e.sourceId === active.rasterSourceId || e.sourceId === active.contourSourceId);
       if (matchesPending) {
         if (!e.tile) {
-          // Source/TileJSON-level fatal error
           pending.fatalSourceError = true;
           removeFrameGroup(map, pending);
           pendingFrameRef.current = null;
@@ -356,11 +582,17 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       }
     };
 
+    const mapCanvas = map.getCanvas();
+    mapCanvas.addEventListener('pointerdown', onPointerDown);
     map.on('style.load', onStyleLoad);
+    map.on('resize', collapseMobileAttribution);
+    map.on('move', onMove);
+    map.on('movestart', onMoveStart);
     map.on('moveend', onMoveEnd);
+    map.on('click', onMapClick);
     map.on('error', onMapError);
 
-    // Observe attribution control height so .map-bottom-bar never overlaps expanded attribution (M15)
+    // Observe attribution control height so .map-bottom-bar never overlaps expanded attribution
     let attribObserver: ResizeObserver | null = null;
     const attribEl = containerRef.current.querySelector('.maplibregl-ctrl-bottom-right');
     if (attribEl && wrapperRef.current && typeof ResizeObserver !== 'undefined') {
@@ -376,18 +608,26 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
 
     return () => {
       attribObserver?.disconnect();
+      if (boundsTimerRef.current !== null) {
+        window.clearTimeout(boundsTimerRef.current);
+        boundsTimerRef.current = null;
+      }
+      flushRetiringFrames(map);
       styleReadyRef.current = false;
       activeFrameRef.current = null;
       pendingFrameRef.current = null;
-      markersRef.current.forEach((m) => m.remove());
-      markersRef.current = [];
+      mapCanvas.removeEventListener('pointerdown', onPointerDown);
       map.off('style.load', onStyleLoad);
+      map.off('resize', collapseMobileAttribution);
+      map.off('move', onMove);
+      map.off('movestart', onMoveStart);
       map.off('moveend', onMoveEnd);
+      map.off('click', onMapClick);
       map.off('error', onMapError);
       map.remove();
       mapRef.current = null;
     };
-  }, []);
+  }, [flushRetiringFrames, sampleProbeAt]);
 
   // Fly to newly selected active city
   useEffect(() => {
@@ -401,44 +641,44 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     const map = mapRef.current;
     if (!map || themeRef.current === settings.theme) return;
     themeRef.current = settings.theme;
+    flushRetiringFrames(map);
     styleReadyRef.current = false;
     activeFrameRef.current = null;
     pendingFrameRef.current = null;
+    setHasRenderedFrame(false);
     setStyleError(null);
     map.setStyle(getBaseStyleUrl(settings.theme));
-  }, [settings.theme]);
+  }, [settings.theme, flushRetiringFrames]);
 
-  // Double-buffered weather layer + pressure contour vector layer (H1, H3, H8, M2)
+  // Seamless double-buffered weather layer + pressure contour vector layer (no blank frames on switch)
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !styleReadyRef.current) return;
 
-    if (!activeManifest || !currentValidTime) {
+    if (noLayersEnabled || !activeManifest || !currentValidTime) {
       if (pendingFrameRef.current) {
         removeFrameGroup(map, pendingFrameRef.current);
         pendingFrameRef.current = null;
       }
-      if (layerUnsupported && activeFrameRef.current) {
+      if ((noLayersEnabled || layerUnsupported) && activeFrameRef.current) {
+        flushRetiringFrames(map);
         removeFrameGroup(map, activeFrameRef.current);
         activeFrameRef.current = null;
+        setHasRenderedFrame(false);
+        probeCoordsRef.current = null;
+        setPointProbe(null);
       }
-      setLayerLoading(false);
+      setLayerLoading(!noLayersEnabled && supplementaryLoading);
       return;
     }
 
     const meta = MAP_LAYERS.find((l) => l.id === layerId) ?? MAP_LAYERS[0];
     const isDark = settings.theme === 'dark';
 
-    // Cancel any previously pending load
+    // Cancel any previously pending load while keeping the currently visible active frame intact
     if (pendingFrameRef.current) {
       removeFrameGroup(map, pendingFrameRef.current);
       pendingFrameRef.current = null;
-    }
-
-    // On layer switch (different variable), drop previous variable immediately to avoid mismatch
-    if (activeFrameRef.current && activeFrameRef.current.layerId !== layerId) {
-      removeFrameGroup(map, activeFrameRef.current);
-      activeFrameRef.current = null;
     }
 
     syncOmBoundsFromMap(map);
@@ -446,7 +686,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     const frameId = ++frameSeqRef.current;
     const rasterSourceId = `om-weather-src-${frameId}`;
     const rasterLayerId = `om-weather-layer-${frameId}`;
-    const hasExistingSameLayer = activeFrameRef.current != null;
+    const hasExistingFrame = activeFrameRef.current != null;
     const beforeId = findFirstLabelLayerId(map);
 
     const rasterUrl = buildOmLayerUrl(activeManifest, layerId, currentValidTime, isDark, {
@@ -457,6 +697,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       id: frameId,
       layerId,
       validTime: currentValidTime,
+      modelId: activeManifest.modelId,
+      omUrl: rasterUrl,
       rasterSourceId,
       rasterLayerId,
       loadedTiles: 0,
@@ -478,8 +720,9 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
           type: 'raster',
           source: rasterSourceId,
           paint: {
-            'raster-opacity': hasExistingSameLayer ? 0.01 : meta.opacity,
-            'raster-fade-duration': 150,
+            'raster-opacity': hasExistingFrame ? 0.001 : meta.opacity,
+            'raster-opacity-transition': { duration: 0, delay: 0 },
+            'raster-fade-duration': 0,
           },
         },
         beforeId
@@ -513,7 +756,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
             paint: {
               'line-color': isDark ? 'rgba(255, 255, 255, 0.72)' : 'rgba(20, 32, 56, 0.68)',
               'line-width': 1.4,
-              'line-opacity': hasExistingSameLayer ? 0.01 : 0.88,
+              'line-opacity': hasExistingFrame ? 0.001 : 0.88,
+              'line-opacity-transition': { duration: 0, delay: 0 },
             },
           },
           beforeId
@@ -532,17 +776,20 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
 
     let settled = false;
 
-    const promoteIfReady = (e?: maplibregl.MapSourceDataEvent) => {
+    const promoteIfReady = (e?: maplibregl.MapSourceDataEvent, allowZeroTiles = false) => {
       if (settled || pendingFrameRef.current?.id !== frameId) return;
       if (
         e &&
-        (e.sourceId === rasterSourceId || e.sourceId === nextGroup.contourSourceId) &&
+        e.sourceId === rasterSourceId &&
         e.tile &&
         (e.tile as { state?: string }).state === 'loaded'
       ) {
         nextGroup.loadedTiles += 1;
       }
       if (!map.getSource(rasterSourceId) || !map.isSourceLoaded(rasterSourceId)) return;
+      if (nextGroup.loadedTiles === 0 && nextGroup.erroredTiles === 0 && !allowZeroTiles) {
+        return;
+      }
       if (
         nextGroup.contourSourceId &&
         (!map.getSource(nextGroup.contourSourceId) || !map.isSourceLoaded(nextGroup.contourSourceId))
@@ -551,7 +798,6 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       }
 
       settled = true;
-      // Only fail if ALL attempted tiles errored (do not fail on a single transient tile miss)
       if (nextGroup.fatalSourceError || (nextGroup.erroredTiles > 0 && nextGroup.loadedTiles === 0)) {
         removeFrameGroup(map, nextGroup);
         pendingFrameRef.current = null;
@@ -561,26 +807,53 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
         return;
       }
 
+      // Atomic 0ms opacity swap: reveal new frame and hide previous frame in the exact same WebGL render pass
+      const prevActive = activeFrameRef.current;
       if (map.getLayer(rasterLayerId)) {
         map.setPaintProperty(rasterLayerId, 'raster-opacity', meta.opacity);
       }
       if (nextGroup.contourLayerId && map.getLayer(nextGroup.contourLayerId)) {
         map.setPaintProperty(nextGroup.contourLayerId, 'line-opacity', 0.88);
       }
-
-      const prevActive = activeFrameRef.current;
-      activeFrameRef.current = nextGroup;
-      pendingFrameRef.current = null;
       if (prevActive && prevActive.id !== nextGroup.id) {
-        removeFrameGroup(map, prevActive);
+        if (map.getLayer(prevActive.rasterLayerId)) {
+          map.setPaintProperty(prevActive.rasterLayerId, 'raster-opacity', 0);
+        }
+        if (prevActive.contourLayerId && map.getLayer(prevActive.contourLayerId)) {
+          map.setPaintProperty(prevActive.contourLayerId, 'line-opacity', 0);
+        }
       }
 
-      setDisplayedValidTime(currentValidTime);
+      activeFrameRef.current = nextGroup;
+      pendingFrameRef.current = null;
+
+      if (prevActive && prevActive.id !== nextGroup.id) {
+        const rafId = window.requestAnimationFrame(() => {
+          retiringFramesRef.current.delete(prevActive.id);
+          if (mapRef.current === map) {
+            removeFrameGroup(map, prevActive);
+          }
+        });
+        retiringFramesRef.current.set(prevActive.id, { group: prevActive, rafId });
+      }
+
+      setHasRenderedFrame(true);
+      setDisplayedLayerId(nextGroup.layerId);
+      setDisplayedValidTime(nextGroup.validTime);
+      setDisplayedModelId(nextGroup.modelId);
       setLayerLoading(false);
       setLayerError(null);
+
+      // Keep pinned point probe synced with the newly promoted layer/timestep (dismiss on precipitation)
+      if (nextGroup.layerId === 'precipitation') {
+        probeCoordsRef.current = null;
+        setPointProbe(null);
+      } else if (probeCoordsRef.current) {
+        void sampleProbeAt(probeCoordsRef.current.lng, probeCoordsRef.current.lat);
+      }
     };
 
-    const onIdle = () => promoteIfReady();
+    const onIdle = () => promoteIfReady(undefined, true);
     map.on('sourcedata', promoteIfReady);
     map.on('idle', onIdle);
     promoteIfReady();
@@ -594,41 +867,105 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
         pendingFrameRef.current = null;
       }
     };
-  }, [activeManifest, currentValidTime, layerId, layerUnsupported, settings.theme, styleVersion, boundsVersion]);
+  }, [
+    noLayersEnabled,
+    activeManifest,
+    currentValidTime,
+    layerId,
+    layerUnsupported,
+    supplementaryLoading,
+    settings.theme,
+    styleVersion,
+    boundsVersion,
+    flushRetiringFrames,
+    sampleProbeAt,
+  ]);
 
-  // Render city temperature pins synced to displayed timeline timestamp (H10)
+  // Background prefetch of adjacent hours (t+1, t+2, t-1) once the active frame finishes loading
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    markersRef.current.forEach((m) => m.remove());
-    markersRef.current = [];
-
-    const timeNote = effectiveShownTime
-      ? ` (${formatTimelineDay(effectiveShownTime, timeZone)}, ${formatTimelineTime(effectiveShownTime, timeZone, true)})`
-      : '';
-
-    for (const pin of pins) {
-      const el = document.createElement('button');
-      el.type = 'button';
-      const isActive = isSameCity(
-        { id: pin.id, name: pin.name, latitude: pin.latitude, longitude: pin.longitude },
-        activeCity
-      );
-      el.className = `map-temp-pin ${isActive ? 'is-active' : ''}`;
-      el.textContent = formatTemp(pin.temperature, settings.tempUnit);
-      el.title = `${pin.name}: ${formatTemp(pin.temperature, settings.tempUnit)}${timeNote}`;
-      el.onclick = () => {
-        map.easeTo({ center: [pin.longitude, pin.latitude], zoom: Math.max(map.getZoom(), 6.5) });
-      };
-      const marker = new maplibregl.Marker({ element: el, offset: [0, -18] })
-        .setLngLat([pin.longitude, pin.latitude])
-        .addTo(map);
-      markersRef.current.push(marker);
+    if (
+      noLayersEnabled ||
+      !hasRenderedFrame ||
+      layerLoading ||
+      !activeManifest ||
+      !currentValidTime ||
+      timelineSlots.length < 2
+    ) {
+      return;
     }
-  }, [pins, settings.tempUnit, activeCity, effectiveShownTime, timeZone]);
+    const meta = MAP_LAYERS.find((l) => l.id === layerId);
+    if (!meta) return;
 
-  // Autoplay waits until current frame finishes loading before advancing (H3)
+    const candidateIndices = [timeIndex + 1, timeIndex + 2, timeIndex - 1].filter(
+      (idx) => idx >= 0 && idx < timelineSlots.length && idx !== timeIndex
+    );
+    if (candidateIndices.length === 0) return;
+
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        for (const idx of candidateIndices) {
+          if (ctrl.signal.aborted) break;
+          const slot = timelineSlots[idx];
+          if (!slot) continue;
+          const fileUrl = buildOmFileUrl(activeManifest, slot);
+          try {
+            await prefetchOmVariable(fileUrl, activeManifest.modelId, meta.variable, ctrl.signal);
+          } catch {
+            // Ignore background prefetch errors/aborts
+          }
+        }
+      })();
+    }, 150);
+
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [hasRenderedFrame, layerLoading, activeManifest, currentValidTime, layerId, timelineSlots, timeIndex, boundsVersion]);
+
+  // Pre-warm supplementary manifests (snow_depth / air_quality) in background after first render
+  useEffect(() => {
+    if (noLayersEnabled || !hasRenderedFrame || manifests.length === 0) return;
+    let alive = true;
+    const targets: MapLayerId[] = [];
+    if (settings.toggles.mapLayerSnowDepth) targets.push('snow_depth');
+    if (settings.toggles.mapLayerAirQuality) targets.push('air_quality');
+    const missing = targets.filter((id) => resolveManifestForLayer(manifests, id) === null);
+    if (missing.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        let current = manifests;
+        for (const id of missing) {
+          if (!alive) return;
+          try {
+            const next = await ensureManifestForLayer(current, id);
+            if (!alive) return;
+            if (next.length > current.length) {
+              current = next;
+              setManifests((prev) => {
+                const merged = [...prev];
+                for (const m of next) {
+                  if (!merged.some((x) => x.modelId === m.modelId)) merged.push(m);
+                }
+                return merged.length > prev.length ? merged : prev;
+              });
+            }
+          } catch {
+            // ignore background manifest pre-warm failures
+          }
+        }
+      })();
+    }, 600);
+
+    return () => {
+      alive = false;
+      window.clearTimeout(timer);
+    };
+  }, [noLayersEnabled, hasRenderedFrame, manifests, settings.toggles.mapLayerSnowDepth, settings.toggles.mapLayerAirQuality]);
+
+  // Autoplay waits until current frame finishes loading before advancing
   useEffect(() => {
     if (!isPlaying || timelineSlots.length < 2 || layerLoading || layerError) return;
     const id = window.setTimeout(() => {
@@ -638,13 +975,16 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     return () => window.clearTimeout(id);
   }, [isPlaying, layerLoading, layerError, timelineSlots, timeIndex]);
 
-  // Wind particles Canvas overlay (active only on wind tab; H11, M4)
-  const activeModelId = activeManifest?.modelId ?? null;
+  // Wind particles Canvas overlay: fetch in parallel with raster load, render once displayed frame matches
+  const windFetchTime = layerId === 'wind' ? currentValidTime : null;
+  const windFetchModelId = layerId === 'wind' ? (activeManifest?.modelId ?? null) : null;
+  const windDisplayTime = displayedLayerId === 'wind' ? displayedValidTime : null;
+  const windDisplayModelId = displayedLayerId === 'wind' ? displayedModelId : null;
 
   const refreshWindField = useCallback(
     async (signal: AbortSignal) => {
       const map = mapRef.current;
-      if (!map || !currentValidTime || !activeModelId) {
+      if (!map || !windFetchTime || !windFetchModelId) {
         windFieldRef.current = null;
         return;
       }
@@ -657,8 +997,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
             south: b.getSouth(),
             north: b.getNorth(),
           },
-          currentValidTime,
-          activeModelId,
+          windFetchTime,
+          windFetchModelId,
           signal
         );
         if (!signal.aborted) {
@@ -670,13 +1010,13 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
         }
       }
     },
-    [currentValidTime, activeModelId]
+    [windFetchTime, windFetchModelId]
   );
 
   useEffect(() => {
     const canvas = canvasRef.current;
     const map = mapRef.current;
-    if (!canvas || !map || layerId !== 'wind' || !currentValidTime || !activeModelId) {
+    if (!canvas || !map || (layerId !== 'wind' && displayedLayerId !== 'wind') || !windFetchTime || !windFetchModelId) {
       windFieldRef.current = null;
       if (canvas) {
         const ctx = canvas.getContext('2d');
@@ -685,7 +1025,6 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       return;
     }
 
-    // Immediately drop stale wind field from previous timestamp/model (H11)
     windFieldRef.current = null;
     {
       const ctx = canvas.getContext('2d');
@@ -732,7 +1071,6 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     triggerFetch();
 
     const onMoveStart = () => {
-      // Clear stale field immediately on pan/zoom so particles never render for old bounds (H11)
       windFieldRef.current = null;
       const ctx = canvas.getContext('2d');
       const r = canvas.getBoundingClientRect();
@@ -758,11 +1096,14 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
         ctx.globalCompositeOperation = 'source-over';
 
         const field = windFieldRef.current;
-        if (field && field.validTimeIso === currentValidTime && field.modelId === activeModelId) {
-          const bearingRad = (map.getBearing() * Math.PI) / 180;
-          const cosB = Math.cos(bearingRad);
-          const sinB = Math.sin(bearingRad);
-
+        if (
+          field &&
+          displayedLayerId === 'wind' &&
+          windDisplayTime &&
+          windDisplayModelId &&
+          field.validTimeIso === windDisplayTime &&
+          field.modelId === windDisplayModelId
+        ) {
           ctx.lineWidth = 1.35;
           ctx.lineCap = 'round';
           for (let i = 0; i < particles.length; i++) {
@@ -784,11 +1125,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
               continue;
             }
             const scale = 0.22;
-            // Rotate geographic (east=u, north=v) into screen space using map bearing (M4)
-            const dx = (u * cosB - v * sinB) * scale;
-            const dy = (-u * sinB - v * cosB) * scale;
-            const nx = p.x + dx;
-            const ny = p.y + dy;
+            const nx = p.x + u * scale;
+            const ny = p.y - v * scale;
             const alpha = Math.min(0.85, 0.22 + speed / 22);
             ctx.strokeStyle = isDark
               ? `rgba(220, 240, 255, ${alpha.toFixed(2)})`
@@ -817,7 +1155,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       map.off('movestart', onMoveStart);
       map.off('moveend', triggerFetch);
     };
-  }, [layerId, currentValidTime, activeModelId, refreshWindField, settings.theme]);
+  }, [layerId, displayedLayerId, windFetchTime, windFetchModelId, windDisplayTime, windDisplayModelId, refreshWindField, settings.theme]);
 
   // Show ~9 clickable/scannable time ticks across the bottom bar
   const stepPreview = useMemo(() => {
@@ -829,6 +1167,14 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   }, [timelineSlots, timeIndex]);
 
   const statusError = mapInitError ?? styleError ?? manifestError ?? layerError;
+  const isLayerBusy =
+    !noLayersEnabled &&
+    (supplementaryLoading ||
+      needsSupplementaryLookup ||
+      layerLoading ||
+      (!hasRenderedFrame && !statusError && !layerUnsupported));
+  const shownLayerMeta = MAP_LAYERS.find((l) => l.id === legendLayerId);
+  const showLegend = !noLayersEnabled && (!layerUnsupported || hasRenderedFrame);
 
   return (
     <div className="weather-map-page">
@@ -846,40 +1192,92 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
             <div ref={containerRef} className="weather-map-gl" />
             <canvas ref={canvasRef} className="weather-map-wind-canvas" />
 
-            {/* Top-left layer switcher & model status stacked cleanly (never overlaps on wrap) */}
-            <div className="map-top-left">
-              <div className="map-layers-bar" role="tablist" aria-label="Слои карты">
-                {MAP_LAYERS.map((layer) => (
-                  <button
-                    key={layer.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={layerId === layer.id}
-                    className={`map-layer-pill ${layerId === layer.id ? 'is-active' : ''}`}
-                    onClick={() => setLayerId(layer.id)}
-                  >
-                    {layer.label}
-                  </button>
-                ))}
+            {/* Single-click point readout tooltip (all layers except precipitation) */}
+            {pointProbe && pointProbe.layerId !== 'precipitation' && (
+              <div
+                className="map-probe-anchor"
+                style={{
+                  transform: `translate(${Math.round(pointProbe.screenX)}px, ${Math.round(pointProbe.screenY)}px)`,
+                }}
+              >
+                <div className="map-probe-dot" />
+                <div className="map-probe-card" role="status" aria-live="polite">
+                  <div className="map-probe-head">
+                    <span className="map-probe-label">
+                      {MAP_LAYERS.find((l) => l.id === pointProbe.layerId)?.label}
+                    </span>
+                    <button
+                      type="button"
+                      className="map-probe-close"
+                      aria-label="Закрыть подсказку"
+                      onClick={() => {
+                        probeCoordsRef.current = null;
+                        setPointProbe(null);
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                  <div className="map-probe-value">
+                    {formatProbeValue(
+                      pointProbe.layerId,
+                      pointProbe.value,
+                      pointProbe.direction,
+                      settings
+                    )}
+                  </div>
+                  <div className="map-probe-coords">
+                    {pointProbe.lat.toFixed(2)}°, {pointProbe.lng.toFixed(2)}°
+                  </div>
+                </div>
               </div>
+            )}
+
+            {/* Top-left layer switcher & model status stacked cleanly */}
+            <div className="map-top-left">
+              {visibleLayers.length > 0 && (
+                <div className="map-layers-bar" role="tablist" aria-label="Слои карты">
+                  {visibleLayers.map((layer) => (
+                    <button
+                      key={layer.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={layerId === layer.id}
+                      className={`map-layer-pill ${layerId === layer.id ? 'is-active' : ''}`}
+                      onClick={() => {
+                        if (layer.id === layerId) return;
+                        setLayerId(layer.id);
+                        setSelectedValidTimeIso(null);
+                        setIsPlaying(false);
+                      }}
+                    >
+                      {layer.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div className="map-status-chip">
-                {statusError ? (
+                {noLayersEnabled ? (
+                  <span>Все слои карты отключены — включите нужные в «Настройках»</span>
+                ) : statusError ? (
                   <span className="is-error-text">{statusError}</span>
                 ) : layerUnsupported ? (
                   <span className="is-error-text">Выбранный слой не поддерживается моделью</span>
-                ) : layerLoading ? (
+                ) : isLayerBusy ? (
                   <span>
                     Загрузка слоя…
-                    {displayedValidTime && displayedValidTime !== currentValidTime
-                      ? ` (показано ${formatTimelineTime(displayedValidTime, timeZone, true)})`
+                    {hasRenderedFrame &&
+                    displayedValidTime &&
+                    (displayedLayerId !== layerId || displayedValidTime !== currentValidTime)
+                      ? ` (показано ${MAP_LAYERS.find((l) => l.id === displayedLayerId)?.label.toLowerCase()}, ${formatTimelineTime(displayedValidTime, timeZone, true)})`
                       : ''}
                   </span>
-                ) : activeManifest ? (
+                ) : displayedModelId ? (
                   <span>
-                    Модель: <strong>{activeManifest.modelId.toUpperCase()}</strong>
-                    {layerId === 'wind' ? ' · частицы ветра' : ''}
-                    {layerId === 'pressure' ? ' · изобары' : ''}
+                    Модель: <strong>{displayedModelId.toUpperCase()}</strong>
+                    {displayedLayerId === 'wind' ? ' · частицы ветра' : ''}
+                    {displayedLayerId === 'pressure' ? ' · изобары' : ''}
                   </span>
                 ) : (
                   <span>Загрузка слоёв…</span>
@@ -887,9 +1285,9 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
               </div>
             </div>
 
-            {/* Bottom bar: timeline scrubber + color legend (flex, never overlaps) */}
+            {/* Bottom bar: timeline scrubber + color legend */}
             <div className="map-bottom-bar">
-              {timelineSlots.length > 0 && currentValidTime ? (
+              {!noLayersEnabled && timelineSlots.length > 0 && currentValidTime ? (
                 <div className="map-timeline-card">
                   <div className="map-timeline-controls">
                     <button
@@ -951,32 +1349,34 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                 <div />
               )}
 
-              <div className="map-legend-card">
-                <div className="map-legend-head">
-                  <span>{MAP_LAYERS.find((l) => l.id === layerId)?.label}</span>
-                  <span className="muted">{legend.unit}</span>
+              {showLegend && (
+                <div className="map-legend-card">
+                  <div className="map-legend-head">
+                    <span>{shownLayerMeta?.label}</span>
+                    <span className="muted">{legend.unit}</span>
+                  </div>
+                  <div className="map-legend-bar" style={{ background: legend.gradientCss }} />
+                  <div className="map-legend-labels">
+                    {legend.ticks.map((tick, idx) => (
+                      <span
+                        key={`${tick.label}-${idx}`}
+                        className="map-legend-tick"
+                        style={{
+                          left: `${tick.pct}%`,
+                          transform:
+                            tick.pct <= 2
+                              ? 'translateX(0)'
+                              : tick.pct >= 96
+                                ? 'translateX(-100%)'
+                                : 'translateX(-50%)',
+                        }}
+                      >
+                        {tick.label}
+                      </span>
+                    ))}
+                  </div>
                 </div>
-                <div className="map-legend-bar" style={{ background: legend.gradientCss }} />
-                <div className="map-legend-labels">
-                  {legend.ticks.map((tick, idx) => (
-                    <span
-                      key={`${tick.label}-${idx}`}
-                      className="map-legend-tick"
-                      style={{
-                        left: `${tick.pct}%`,
-                        transform:
-                          tick.pct <= 2
-                            ? 'translateX(0)'
-                            : tick.pct >= 96
-                              ? 'translateX(-100%)'
-                              : 'translateX(-50%)',
-                      }}
-                    >
-                      {tick.label}
-                    </span>
-                  ))}
-                </div>
-              </div>
+              )}
             </div>
           </>
         )}

@@ -2,6 +2,7 @@ import { deltaTimeHoursAt, getColorScale } from '@openmeteo/weather-map-layer';
 import type * as maplibregl from 'maplibre-gl';
 import type { MapLayerId, PressureUnit, WindUnit } from '../types/weather';
 import { convertPressure, convertTemp } from '../utils/format';
+import { CUSTOM_OM_COLOR_SCALES } from './mapProtocol';
 
 export interface SpatialModelManifest {
   modelId: string;
@@ -27,6 +28,7 @@ export const MAP_LAYERS: MapLayerMeta[] = [
   { id: 'wind', label: 'Ветер', variable: 'wind_speed_10m', opacity: 0.56, arrows: false },
   { id: 'pressure', label: 'Давление', variable: 'pressure_msl', opacity: 0.54, contours: true },
   { id: 'snow_depth', label: 'Глубина снега', variable: 'snow_depth', opacity: 0.72 },
+  { id: 'air_quality', label: 'Воздух (PM2.5)', variable: 'pm2_5', opacity: 0.68 },
 ];
 
 const PRIMARY_MODEL = {
@@ -34,7 +36,29 @@ const PRIMARY_MODEL = {
   baseUrl: 'https://openmeteo.s3.amazonaws.com/data_spatial/ecmwf_ifs',
 };
 
+const SUPPLEMENTARY_MODELS = [
+  {
+    modelId: 'ecmwf_ifs025',
+    baseUrl: 'https://openmeteo.s3.amazonaws.com/data_spatial/ecmwf_ifs025',
+  },
+  {
+    modelId: 'ncep_gfs013',
+    baseUrl: 'https://openmeteo.s3.amazonaws.com/data_spatial/ncep_gfs013',
+  },
+];
+
+const AIR_QUALITY_MODELS = [
+  {
+    modelId: 'cams_global',
+    baseUrl: 'https://openmeteo.s3.amazonaws.com/data_spatial/cams_global',
+  },
+];
+
 const FALLBACK_MODELS = [
+  {
+    modelId: 'ecmwf_ifs025',
+    baseUrl: 'https://openmeteo.s3.amazonaws.com/data_spatial/ecmwf_ifs025',
+  },
   {
     modelId: 'ncep_gfs025',
     baseUrl: 'https://openmeteo.s3.amazonaws.com/data_spatial/ncep_gfs025',
@@ -46,6 +70,7 @@ const MANIFEST_TIMEOUT_MS = 10_000;
 
 let manifestCache: { expiresAt: number; manifests: SpatialModelManifest[] } | null = null;
 let inFlightManifests: Promise<SpatialModelManifest[]> | null = null;
+const inFlightSupplementary = new Map<string, Promise<SpatialModelManifest[]>>();
 
 interface RawManifest {
   reference_time?: unknown;
@@ -142,6 +167,52 @@ export function resolveManifestForLayer(
   return manifests.find(needs) ?? null;
 }
 
+/**
+ * Lazily fetches supplementary spatial model manifests (e.g. ecmwf_ifs025 / ncep_gfs013)
+ * when the currently loaded primary model does not publish the requested layer variable
+ * (such as snow_depth missing from ecmwf_ifs).
+ */
+export async function ensureManifestForLayer(
+  existing: SpatialModelManifest[],
+  layerId: MapLayerId
+): Promise<SpatialModelManifest[]> {
+  if (resolveManifestForLayer(existing, layerId)) {
+    return existing;
+  }
+
+  const pending = inFlightSupplementary.get(layerId);
+  if (pending) return pending;
+
+  const task = (async () => {
+    const combined = [...existing];
+    const candidates = layerId === 'air_quality' ? AIR_QUALITY_MODELS : SUPPLEMENTARY_MODELS;
+    for (const spec of candidates) {
+      if (combined.some((m) => m.modelId === spec.modelId)) continue;
+      try {
+        const loaded = await fetchOneManifest(spec);
+        combined.push(loaded);
+        if (resolveManifestForLayer(combined, layerId)) {
+          break;
+        }
+      } catch {
+        // try next supplementary model
+      }
+    }
+    if (combined.length > existing.length) {
+      manifestCache = {
+        expiresAt: Math.max(manifestCache?.expiresAt ?? 0, Date.now() + MANIFEST_TTL_MS),
+        manifests: combined,
+      };
+    }
+    return combined;
+  })().finally(() => {
+    inFlightSupplementary.delete(layerId);
+  });
+
+  inFlightSupplementary.set(layerId, task);
+  return task;
+}
+
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
@@ -164,6 +235,15 @@ const PRESSURE_CONTOUR_INTERVALS = [
   1024, 1028, 1032, 1036, 1040, 1044, 1048, 1052,
 ];
 
+export function buildOmFileUrl(manifest: SpatialModelManifest, validTimeIso: string): string {
+  const ref = new Date(manifest.referenceTime);
+  const valid = new Date(validTimeIso);
+
+  const runPath = `${ref.getUTCFullYear()}/${pad2(ref.getUTCMonth() + 1)}/${pad2(ref.getUTCDate())}/${pad2(ref.getUTCHours())}00Z`;
+  const fileName = `${valid.getUTCFullYear()}-${pad2(valid.getUTCMonth() + 1)}-${pad2(valid.getUTCDate())}T${pad2(valid.getUTCHours())}00.om`;
+  return `${manifest.baseUrl}/${runPath}/${fileName}`;
+}
+
 export function buildOmLayerUrl(
   manifest: SpatialModelManifest,
   layerId: MapLayerId,
@@ -172,11 +252,8 @@ export function buildOmLayerUrl(
   options: { contours?: boolean } = {}
 ): string {
   const layer = MAP_LAYERS.find((l) => l.id === layerId) ?? MAP_LAYERS[0];
-  const ref = new Date(manifest.referenceTime);
   const valid = new Date(validTimeIso);
-
-  const runPath = `${ref.getUTCFullYear()}/${pad2(ref.getUTCMonth() + 1)}/${pad2(ref.getUTCDate())}/${pad2(ref.getUTCHours())}00Z`;
-  const fileName = `${valid.getUTCFullYear()}-${pad2(valid.getUTCMonth() + 1)}-${pad2(valid.getUTCDate())}T${pad2(valid.getUTCHours())}00.om`;
+  const fileUrl = buildOmFileUrl(manifest, validTimeIso);
 
   const params = new URLSearchParams({
     variable: layer.variable,
@@ -195,7 +272,7 @@ export function buildOmLayerUrl(
     params.set('delta_time_hours', String(delta));
   }
 
-  return `om://${manifest.baseUrl}/${runPath}/${fileName}?${params.toString()}`;
+  return `om://${fileUrl}?${params.toString()}`;
 }
 
 export interface LegendTick {
@@ -241,6 +318,11 @@ const LAYER_LEGEND_SPECS: Record<MapLayerId, LayerLegendSpec> = {
     maxBreakpoint: 3,
     tickValues: [0.01, 0.1, 0.5, 1.5, 3],
   },
+  air_quality: {
+    minBreakpoint: 0,
+    maxBreakpoint: 150,
+    tickValues: [0, 15, 35, 75, 150],
+  },
 };
 
 function formatLegendTickValue(
@@ -267,6 +349,8 @@ function formatLegendTickValue(
       return String(Math.round(convertPressure(rawVal, units.pressure)));
     case 'snow_depth':
       return String(Math.round(rawVal * 100));
+    case 'air_quality':
+      return String(Math.round(rawVal));
   }
 }
 
@@ -276,7 +360,7 @@ export function buildLegendForLayer(
   units: { temp: 'c' | 'f'; wind: WindUnit; pressure: PressureUnit }
 ): LegendConfig {
   const layer = MAP_LAYERS.find((l) => l.id === layerId) ?? MAP_LAYERS[0];
-  const scale = getColorScale(layer.variable, dark);
+  const scale = getColorScale(layer.variable, dark, CUSTOM_OM_COLOR_SCALES);
   const spec = LAYER_LEGEND_SPECS[layerId];
 
   const unitLabel: Record<MapLayerId, string> = {
@@ -285,6 +369,7 @@ export function buildLegendForLayer(
     wind: units.wind === 'kmh' ? 'км/ч' : 'м/с',
     pressure: units.pressure === 'mmhg' ? 'мм рт. ст.' : 'гПа',
     snow_depth: 'см',
+    air_quality: 'мкг/м³',
   };
 
   if (scale.type !== 'breakpoint' || !scale.breakpoints.length) {

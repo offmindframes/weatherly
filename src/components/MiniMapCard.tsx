@@ -18,8 +18,19 @@ interface MiniMapCardProps {
   onOpenMap: () => void;
 }
 
-const MINI_SOURCE_ID = 'mini-precip-src';
-const MINI_LAYER_ID = 'mini-precip-layer';
+interface MiniFrame {
+  id: number;
+  sourceId: string;
+  layerId: string;
+  loadedTiles: number;
+  erroredTiles: number;
+}
+
+function removeMiniFrame(map: maplibregl.Map, frame: MiniFrame | null): void {
+  if (!frame) return;
+  if (map.getLayer(frame.layerId)) map.removeLayer(frame.layerId);
+  if (map.getSource(frame.sourceId)) map.removeSource(frame.sourceId);
+}
 
 export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -28,15 +39,17 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
   const styleLoadedRef = useRef(false);
   const themeRef = useRef<ThemeMode>(theme);
   const attachVersionRef = useRef(0);
-  const tileStatsRef = useRef({ loaded: 0, errored: 0 });
+  const activeFrameRef = useRef<MiniFrame | null>(null);
+  const pendingFrameRef = useRef<MiniFrame | null>(null);
 
   const [mapFailed, setMapFailed] = useState(false);
   const [layerStatus, setLayerStatus] = useState<'loading' | 'ready' | 'error'>('loading');
 
   const attachPrecip = async (map: maplibregl.Map, isDisposed: () => boolean) => {
     const version = ++attachVersionRef.current;
-    tileStatsRef.current = { loaded: 0, errored: 0 };
-    setLayerStatus('loading');
+    if (!activeFrameRef.current) {
+      setLayerStatus('loading');
+    }
     try {
       customizeBasemapStyle(map);
       const manifests = await fetchSpatialManifests();
@@ -57,10 +70,21 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
         themeRef.current === 'dark'
       );
 
-      if (map.getLayer(MINI_LAYER_ID)) map.removeLayer(MINI_LAYER_ID);
-      if (map.getSource(MINI_SOURCE_ID)) map.removeSource(MINI_SOURCE_ID);
+      if (pendingFrameRef.current) {
+        removeMiniFrame(map, pendingFrameRef.current);
+        pendingFrameRef.current = null;
+      }
 
-      map.addSource(MINI_SOURCE_ID, {
+      const nextFrame: MiniFrame = {
+        id: version,
+        sourceId: `mini-precip-src-${version}`,
+        layerId: `mini-precip-layer-${version}`,
+        loadedTiles: 0,
+        erroredTiles: 0,
+      };
+      const hasExisting = activeFrameRef.current != null;
+
+      map.addSource(nextFrame.sourceId, {
         type: 'raster',
         url: omUrl,
         tileSize: 512,
@@ -70,13 +94,19 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
       const beforeId = findFirstLabelLayerId(map);
       map.addLayer(
         {
-          id: MINI_LAYER_ID,
+          id: nextFrame.layerId,
           type: 'raster',
-          source: MINI_SOURCE_ID,
-          paint: { 'raster-opacity': 0.8 },
+          source: nextFrame.sourceId,
+          paint: {
+            'raster-opacity': hasExisting ? 0.001 : 0.8,
+            'raster-opacity-transition': { duration: 0, delay: 0 },
+            'raster-fade-duration': 0,
+          },
         },
         beforeId
       );
+
+      pendingFrameRef.current = nextFrame;
     } catch {
       if (!isDisposed() && version === attachVersionRef.current) {
         setLayerStatus('error');
@@ -97,6 +127,13 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
         center: [city.longitude, city.latitude],
         zoom: 6.2,
         interactive: false,
+        dragRotate: false,
+        pitchWithRotate: false,
+        touchPitch: false,
+        maxPitch: 0,
+        minPitch: 0,
+        bearing: 0,
+        pitch: 0,
         attributionControl: false,
       });
     } catch {
@@ -107,6 +144,8 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
     mapRef.current = map;
     themeRef.current = theme;
     styleLoadedRef.current = false;
+    activeFrameRef.current = null;
+    pendingFrameRef.current = null;
 
     const dotEl = document.createElement('div');
     dotEl.className = 'mini-map-dot';
@@ -117,39 +156,67 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
     map.on('style.load', () => {
       if (disposed) return;
       styleLoadedRef.current = true;
+      activeFrameRef.current = null;
+      pendingFrameRef.current = null;
       setMapFailed(false);
       void attachPrecip(map, () => disposed);
     });
 
-    map.on('sourcedata', (e) => {
+    const promotePending = (e?: maplibregl.MapSourceDataEvent, allowZeroTiles = false) => {
       if (disposed) return;
-      if (e.sourceId !== MINI_SOURCE_ID) return;
-      if (e.tile && (e.tile as { state?: string }).state === 'loaded') {
-        tileStatsRef.current.loaded += 1;
+      const pending = pendingFrameRef.current;
+      if (!pending) return;
+      if (e && e.sourceId === pending.sourceId && e.tile && (e.tile as { state?: string }).state === 'loaded') {
+        pending.loadedTiles += 1;
       }
-      if (map.getSource(MINI_SOURCE_ID) && map.isSourceLoaded(MINI_SOURCE_ID)) {
-        if (tileStatsRef.current.errored > 0 && tileStatsRef.current.loaded === 0) {
-          setLayerStatus('error');
-        } else {
-          setLayerStatus('ready');
-        }
+      if (!map.getSource(pending.sourceId) || !map.isSourceLoaded(pending.sourceId)) return;
+      if (pending.loadedTiles === 0 && pending.erroredTiles === 0 && !allowZeroTiles) return;
+
+      if (pending.erroredTiles > 0 && pending.loadedTiles === 0) {
+        removeMiniFrame(map, pending);
+        pendingFrameRef.current = null;
+        setLayerStatus('error');
+        return;
       }
-    });
+
+      const prev = activeFrameRef.current;
+      if (map.getLayer(pending.layerId)) {
+        map.setPaintProperty(pending.layerId, 'raster-opacity', 0.8);
+      }
+      if (prev && prev.id !== pending.id && map.getLayer(prev.layerId)) {
+        map.setPaintProperty(prev.layerId, 'raster-opacity', 0);
+      }
+      activeFrameRef.current = pending;
+      pendingFrameRef.current = null;
+      if (prev && prev.id !== pending.id) {
+        window.requestAnimationFrame(() => {
+          if (!disposed && mapRef.current === map) {
+            removeMiniFrame(map, prev);
+          }
+        });
+      }
+      setLayerStatus('ready');
+    };
+
+    map.on('sourcedata', promotePending);
+    map.on('idle', () => promotePending(undefined, true));
 
     map.on('error', (e) => {
       if (disposed) return;
       const ev = e as { sourceId?: string; tile?: unknown; error?: { name?: string } };
       if (ev.error?.name === 'AbortError') return;
       if (!styleLoadedRef.current && !ev.sourceId) {
-        // Fatal basemap style load failure
         setMapFailed(true);
         return;
       }
-      if (ev.sourceId === MINI_SOURCE_ID) {
+      const pending = pendingFrameRef.current;
+      if (pending && ev.sourceId === pending.sourceId) {
         if (!ev.tile) {
+          removeMiniFrame(map, pending);
+          pendingFrameRef.current = null;
           setLayerStatus('error');
         } else {
-          tileStatsRef.current.errored += 1;
+          pending.erroredTiles += 1;
         }
       }
     });
@@ -157,6 +224,8 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
     return () => {
       disposed = true;
       styleLoadedRef.current = false;
+      activeFrameRef.current = null;
+      pendingFrameRef.current = null;
       markerRef.current?.remove();
       markerRef.current = null;
       map.remove();
@@ -182,6 +251,8 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
     if (!map || themeRef.current === theme) return;
     themeRef.current = theme;
     styleLoadedRef.current = false;
+    activeFrameRef.current = null;
+    pendingFrameRef.current = null;
     map.setStyle(getBaseStyleUrl(theme));
   }, [theme]);
 
@@ -198,12 +269,12 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
       ) : (
         <div ref={containerRef} className="mini-map-canvas" />
       )}
-      <div className="mini-map-scrim" />
+      {!mapFailed && <div className="mini-map-scrim" />}
       <div className="mini-map-badge">
         <span
           className="dot"
           style={{
-            background: layerStatus === 'error' ? '#ff5c5c' : '#4c9aff',
+            background: layerStatus === 'error' ? 'var(--weekend)' : 'var(--accent)',
           }}
         />
         <span>

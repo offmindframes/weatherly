@@ -2,9 +2,6 @@ import {
   AirQualityData,
   ArchiveAverageDay,
   City,
-  CityPinSeries,
-  CityPinSnapshot,
-  CityPinWeather,
   ForecastData,
   MarineData,
 } from '../types/weather';
@@ -21,7 +18,6 @@ export const CACHE_TTL = {
   airQuality: 30 * 60 * 1000, // 30 min
   marine: 60 * 60 * 1000, // 1 h
   archive: 7 * 24 * 60 * 60 * 1000, // 7 days
-  pins: 15 * 60 * 1000, // 15 min
 };
 
 const CACHE_PREFIX = 'weatherly.cache.';
@@ -29,6 +25,10 @@ const MAX_MEM_CACHE_ENTRIES = 32;
 const MAX_LS_CACHE_ENTRIES = 16;
 
 const memCache = new Map<string, { expiresAt: number; data: unknown }>();
+const inFlightArchive = new Map<
+  string,
+  { controller: AbortController; waiters: number; promise: Promise<Record<string, ArchiveMonthDayAgg>> }
+>();
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -298,23 +298,6 @@ function isValidArchiveAgg(v: unknown): v is Record<string, ArchiveMonthDayAgg> 
       typeof val.tempMin !== 'number' ||
       !Number.isFinite(val.tempMin) ||
       typeof val.yearsSampled !== 'number'
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function isValidCityPinSeriesList(v: unknown): v is CityPinSeries[] {
-  if (!Array.isArray(v)) return false;
-  for (const item of v) {
-    if (
-      !isPlainObject(item) ||
-      typeof item.id !== 'string' ||
-      typeof item.name !== 'string' ||
-      typeof item.latitude !== 'number' ||
-      typeof item.longitude !== 'number' ||
-      !isPlainObject(item.hourlyByUtcHour)
     ) {
       return false;
     }
@@ -710,80 +693,127 @@ export async function fetchArchiveAveragesForDates(
 
   let agg = readCache<Record<string, ArchiveMonthDayAgg>>(cacheKey, isValidArchiveAgg);
   if (!agg) {
-    const params = new URLSearchParams({
-      latitude: lat.toFixed(4),
-      longitude: lon.toFixed(4),
-      start_date: `${startYear}-01-01`,
-      end_date: `${endYear}-12-31`,
-      daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max',
-      models: 'era5',
-      wind_speed_unit: 'ms',
-      timezone: 'auto',
-    });
-
-    const raw = await fetchJson<ArchiveResponse>(`${ARCHIVE_BASE}?${params}`, {
-      signal: options.signal,
-    });
-    const buckets = new Map<
-      string,
-      {
-        max: number[];
-        min: number[];
-        precip: number[];
-        wind: number[];
-        codes: number[];
-      }
-    >();
-
-    (raw.daily?.time ?? []).forEach((date, i) => {
-      const md = date.slice(5, 10);
-      let b = buckets.get(md);
-      if (!b) {
-        b = { max: [], min: [], precip: [], wind: [], codes: [] };
-        buckets.set(md, b);
-      }
-      const tmax = finiteOrNull(raw.daily.temperature_2m_max[i]);
-      const tmin = finiteOrNull(raw.daily.temperature_2m_min[i]);
-      const pr = finiteOrNull(raw.daily.precipitation_sum[i]);
-      const ws = finiteOrNull(raw.daily.wind_speed_10m_max[i]);
-      const wc = finiteOrNull(raw.daily.weather_code[i]);
-      if (tmax != null) b.max.push(tmax);
-      if (tmin != null) b.min.push(tmin);
-      if (pr != null) b.precip.push(pr);
-      if (ws != null) b.wind.push(ws);
-      if (wc != null) b.codes.push(wc);
-    });
-
-    const built: Record<string, ArchiveMonthDayAgg> = {};
-    for (const [md, b] of buckets.entries()) {
-      if (b.max.length === 0 || b.min.length === 0) continue;
-      const codeCounts = new Map<number, number>();
-      for (const c of b.codes) {
-        codeCounts.set(c, (codeCounts.get(c) ?? 0) + 1);
-      }
-      let bestCode = 3;
-      let bestCount = -1;
-      for (const [code, count] of codeCounts.entries()) {
-        if (count > bestCount) {
-          bestCode = code;
-          bestCount = count;
-        }
-      }
-      built[md] = {
-        tempMax: b.max.reduce((a, v) => a + v, 0) / b.max.length,
-        tempMin: b.min.reduce((a, v) => a + v, 0) / b.min.length,
-        precipitationSum:
-          b.precip.length > 0 ? b.precip.reduce((a, v) => a + v, 0) / b.precip.length : 0,
-        windSpeedMax:
-          b.wind.length > 0 ? b.wind.reduce((a, v) => a + v, 0) / b.wind.length : 0,
-        weatherCode: bestCode,
-        yearsSampled: b.max.length,
-      };
+    if (options.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
     }
 
-    agg = built;
-    if (!options.signal?.aborted) {
-      writeCache(cacheKey, agg, CACHE_TTL.archive);
+    let entry = inFlightArchive.get(cacheKey);
+    if (!entry) {
+      const controller = new AbortController();
+      const params = new URLSearchParams({
+        latitude: lat.toFixed(4),
+        longitude: lon.toFixed(4),
+        start_date: `${startYear}-01-01`,
+        end_date: `${endYear}-12-31`,
+        daily: 'weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max',
+        models: 'era5',
+        wind_speed_unit: 'ms',
+        timezone: 'auto',
+      });
+
+      const promise = fetchJson<ArchiveResponse>(`${ARCHIVE_BASE}?${params}`, {
+        signal: controller.signal,
+      })
+        .then((raw) => {
+          const buckets = new Map<
+            string,
+            {
+              max: number[];
+              min: number[];
+              precip: number[];
+              wind: number[];
+              codes: number[];
+            }
+          >();
+
+          (raw.daily?.time ?? []).forEach((date, i) => {
+            const md = date.slice(5, 10);
+            let b = buckets.get(md);
+            if (!b) {
+              b = { max: [], min: [], precip: [], wind: [], codes: [] };
+              buckets.set(md, b);
+            }
+            const tmax = finiteOrNull(raw.daily.temperature_2m_max[i]);
+            const tmin = finiteOrNull(raw.daily.temperature_2m_min[i]);
+            const pr = finiteOrNull(raw.daily.precipitation_sum[i]);
+            const ws = finiteOrNull(raw.daily.wind_speed_10m_max[i]);
+            const wc = finiteOrNull(raw.daily.weather_code[i]);
+            if (tmax != null) b.max.push(tmax);
+            if (tmin != null) b.min.push(tmin);
+            if (pr != null) b.precip.push(pr);
+            if (ws != null) b.wind.push(ws);
+            if (wc != null) b.codes.push(wc);
+          });
+
+          const built: Record<string, ArchiveMonthDayAgg> = {};
+          for (const [md, b] of buckets.entries()) {
+            if (b.max.length === 0 || b.min.length === 0) continue;
+            const codeCounts = new Map<number, number>();
+            for (const c of b.codes) {
+              codeCounts.set(c, (codeCounts.get(c) ?? 0) + 1);
+            }
+            let bestCode = 3;
+            let bestCount = -1;
+            for (const [code, count] of codeCounts.entries()) {
+              if (count > bestCount) {
+                bestCode = code;
+                bestCount = count;
+              }
+            }
+            built[md] = {
+              tempMax: b.max.reduce((a, v) => a + v, 0) / b.max.length,
+              tempMin: b.min.reduce((a, v) => a + v, 0) / b.min.length,
+              precipitationSum:
+                b.precip.length > 0 ? b.precip.reduce((a, v) => a + v, 0) / b.precip.length : 0,
+              windSpeedMax:
+                b.wind.length > 0 ? b.wind.reduce((a, v) => a + v, 0) / b.wind.length : 0,
+              weatherCode: bestCode,
+              yearsSampled: b.max.length,
+            };
+          }
+
+          if (!controller.signal.aborted) {
+            writeCache(cacheKey, built, CACHE_TTL.archive);
+          }
+          return built;
+        })
+        .finally(() => {
+          if (inFlightArchive.get(cacheKey)?.promise === promise) {
+            inFlightArchive.delete(cacheKey);
+          }
+        });
+
+      entry = { controller, waiters: 0, promise };
+      inFlightArchive.set(cacheKey, entry);
+    }
+
+    const activeEntry = entry;
+    activeEntry.waiters += 1;
+    const callerSignal = options.signal;
+    let onAbort: (() => void) | null = null;
+    try {
+      if (callerSignal) {
+        agg = await new Promise<Record<string, ArchiveMonthDayAgg>>((resolve, reject) => {
+          onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+          if (callerSignal.aborted) {
+            onAbort();
+            return;
+          }
+          callerSignal.addEventListener('abort', onAbort, { once: true });
+          activeEntry.promise.then(resolve, reject);
+        });
+      } else {
+        agg = await activeEntry.promise;
+      }
+    } finally {
+      if (callerSignal && onAbort) {
+        callerSignal.removeEventListener('abort', onAbort);
+      }
+      activeEntry.waiters -= 1;
+      if (activeEntry.waiters <= 0 && inFlightArchive.get(cacheKey) === activeEntry) {
+        inFlightArchive.delete(cacheKey);
+        activeEntry.controller.abort();
+      }
     }
   }
 
@@ -808,16 +838,20 @@ export async function fetchArchiveAveragesForDates(
     .filter((v): v is ArchiveAverageDay => v !== null);
 }
 
+interface GeocodingResultItem {
+  id: number;
+  name: string;
+  admin1?: string;
+  country?: string;
+  country_code?: string;
+  feature_code?: string;
+  latitude: number;
+  longitude: number;
+  timezone?: string;
+}
+
 interface GeocodingResponse {
-  results?: Array<{
-    id: number;
-    name: string;
-    admin1?: string;
-    country?: string;
-    latitude: number;
-    longitude: number;
-    timezone?: string;
-  }>;
+  results?: GeocodingResultItem[];
 }
 
 const OMIT_COUNTRY_REGION_PATTERNS = [
@@ -853,6 +887,53 @@ const OMIT_REGION_PATTERNS = [
 const SEVASTOPOL_NAME_RE = /^(севастополь|sevastopol)$/i;
 const SEVASTOPOL_REGION_RE = /^(gorod\s+)?sevastopol$|^(город\s+)?севастополь$/i;
 
+const NON_SETTLEMENT_FEATURE_CODES = new Set([
+  'AIRP',
+  'AIRF',
+  'AIRB',
+  'UPLD',
+  'HLL',
+  'MT',
+  'MTS',
+  'PK',
+  'LK',
+  'STM',
+  'RGN',
+  'AREA',
+]);
+
+const CITY_NAME_RU_OVERRIDES_BY_ID: Record<number, string> = {
+  487846: 'Ставрополь',
+};
+
+const REGION_RU_EXACT_OVERRIDES: Record<string, string> = {
+  ставрополье: 'Ставропольский край',
+  'severo-kazakhstanskaya oblast': 'Северо-Казахстанская область',
+  'zapadno-kazakhstanskaya oblast': 'Западно-Казахстанская область',
+  'vostochno-kazakhstanskaya oblast': 'Восточно-Казахстанская область',
+  'mangistauskaya oblast': 'Мангистауская область',
+  'kostanayskaya oblast': 'Костанайская область',
+  'karagandinskaya oblast': 'Карагандинская область',
+  'zhambylskaya oblast': 'Жамбылская область',
+  'kyzylordinskaya oblast': 'Кызылординская область',
+  'pavlodarskaya oblast': 'Павлодарская область',
+  'atyrauskaya oblast': 'Атырауская область',
+  'aktyubinskaya oblast': 'Актюбинская область',
+};
+
+const TRAILING_ADMIN_WORD_RE =
+  /(?<=[\p{L})]\s+)(Автономная\s+Область|Автономный\s+Округ|Область|Край|Республика|Округ)$/u;
+
+function normalizeCityName(item: GeocodingResultItem): string {
+  const byId = CITY_NAME_RU_OVERRIDES_BY_ID[item.id];
+  if (byId) return byId;
+  const trimmed = item.name.trim();
+  if (item.country_code === 'RU' && /^stavropol['’]?$/i.test(trimmed)) {
+    return 'Ставрополь';
+  }
+  return trimmed;
+}
+
 function normalizeCityRegion(region?: string): string | undefined {
   if (!region) return undefined;
   const trimmed = region.trim();
@@ -866,14 +947,20 @@ function normalizeCityRegion(region?: string): string | undefined {
   if (/^(автономная\s+республика\s+крым|autonomous\s+republic\s+of\s+crimea)$/i.test(trimmed)) {
     return 'Крым';
   }
-  return trimmed;
+  const lookupKey = trimmed.toLowerCase().replace(/['’`]+/g, '');
+  const mapped = REGION_RU_EXACT_OVERRIDES[lookupKey];
+  if (mapped) {
+    return mapped;
+  }
+  return trimmed.replace(TRAILING_ADMIN_WORD_RE, (m) => m.toLowerCase());
 }
 
 function shouldOmitCountry(region?: string, name?: string): boolean {
-  if (region && OMIT_COUNTRY_REGION_PATTERNS.some((re) => re.test(region))) {
+  const trimmedRegion = region?.trim();
+  if (trimmedRegion && OMIT_COUNTRY_REGION_PATTERNS.some((re) => re.test(trimmedRegion))) {
     return true;
   }
-  if (name && SEVASTOPOL_NAME_RE.test(name.trim())) {
+  if (!trimmedRegion && name && SEVASTOPOL_NAME_RE.test(name.trim())) {
     return true;
   }
   return false;
@@ -884,17 +971,35 @@ export async function searchCities(query: string, signal?: AbortSignal): Promise
   if (trimmed.length < 2) return [];
   const params = new URLSearchParams({
     name: trimmed,
-    count: '8',
+    count: '10',
     language: 'ru',
     format: 'json',
   });
   const raw = await fetchJson<GeocodingResponse>(`${GEOCODING_BASE}?${params}`, { signal });
-  return (raw.results ?? []).map((r) => {
+  const results = raw.results ?? [];
+
+  // Prefer settlements over airports/landforms, and drop duplicate PCLI country rows when a matching PPLC exists
+  const pplcKeys = new Set(
+    results
+      .filter((r) => r.feature_code === 'PPLC')
+      .map((r) => `${r.name.trim().toLowerCase()}|${r.country_code ?? ''}`)
+  );
+  const filtered = results.filter((r) => {
+    const fc = r.feature_code;
+    if (fc && NON_SETTLEMENT_FEATURE_CODES.has(fc)) return false;
+    if (fc === 'PCLI' && pplcKeys.has(`${r.name.trim().toLowerCase()}|${r.country_code ?? ''}`)) {
+      return false;
+    }
+    return true;
+  });
+  const finalList = (filtered.length > 0 ? filtered : results).slice(0, 8);
+
+  return finalList.map((r) => {
     const region = normalizeCityRegion(r.admin1);
     const omitCountry = shouldOmitCountry(r.admin1, r.name);
     return {
       id: `om-${r.id}`,
-      name: r.name,
+      name: normalizeCityName(r),
       region,
       country: omitCountry ? undefined : r.country,
       latitude: r.latitude,
@@ -902,117 +1007,6 @@ export async function searchCities(query: string, signal?: AbortSignal): Promise
       timezone: r.timezone,
     };
   });
-}
-
-interface BatchCitySeriesResponseItem {
-  current?: {
-    temperature_2m?: number | null;
-    weather_code?: number | null;
-    is_day?: number | null;
-  };
-  hourly?: {
-    time?: string[];
-    temperature_2m?: Array<number | null>;
-    weather_code?: Array<number | null>;
-    is_day?: Array<number | null>;
-  };
-}
-
-export async function fetchCityPinsSeries(
-  cities: City[],
-  signal?: AbortSignal
-): Promise<CityPinSeries[]> {
-  if (cities.length === 0) return [];
-  const key = `pins2.${cities
-    .map((c) => coordKey(c.latitude, c.longitude))
-    .sort()
-    .join(',')}`;
-  const cached = readCache<CityPinSeries[]>(key, isValidCityPinSeriesList);
-  if (cached) return cached;
-
-  const params = new URLSearchParams({
-    latitude: cities.map((c) => c.latitude.toFixed(4)).join(','),
-    longitude: cities.map((c) => c.longitude.toFixed(4)).join(','),
-    current: 'temperature_2m,weather_code,is_day',
-    hourly: 'temperature_2m,weather_code,is_day',
-    forecast_days: '7',
-    past_days: '1',
-    timezone: 'UTC',
-  });
-
-  const raw = await fetchJson<BatchCitySeriesResponseItem | BatchCitySeriesResponseItem[]>(
-    `${FORECAST_BASE}?${params}`,
-    { signal }
-  );
-  const list = Array.isArray(raw) ? raw : [raw];
-  const result: CityPinSeries[] = cities.map((c, i) => {
-    const item = list[i];
-    const curTemp = finiteOrNull(item?.current?.temperature_2m);
-    const current: CityPinSnapshot | null =
-      curTemp != null
-        ? {
-            temperature: curTemp,
-            weatherCode: finiteOrNull(item?.current?.weather_code),
-            isDay: (item?.current?.is_day ?? 1) === 1,
-          }
-        : null;
-
-    const hourlyByUtcHour: Record<string, CityPinSnapshot> = {};
-    const times = item?.hourly?.time ?? [];
-    for (let h = 0; h < times.length; h++) {
-      const temp = finiteOrNull(item?.hourly?.temperature_2m?.[h]);
-      if (temp == null) continue;
-      const hourKey = times[h].slice(0, 13);
-      hourlyByUtcHour[hourKey] = {
-        temperature: temp,
-        weatherCode: finiteOrNull(item?.hourly?.weather_code?.[h]),
-        isDay: (item?.hourly?.is_day?.[h] ?? 1) === 1,
-      };
-    }
-
-    return {
-      id: c.id,
-      name: c.name,
-      latitude: c.latitude,
-      longitude: c.longitude,
-      current,
-      hourlyByUtcHour,
-    };
-  });
-
-  if (!signal?.aborted) {
-    writeCache(key, result, CACHE_TTL.pins);
-  }
-  return result;
-}
-
-export function resolveCityPinsForTime(
-  series: CityPinSeries[],
-  validTimeIso: string | null
-): CityPinWeather[] {
-  let targetUtcHour: string | null = null;
-  if (validTimeIso) {
-    const ms = Date.parse(validTimeIso);
-    if (Number.isFinite(ms)) {
-      targetUtcHour = new Date(ms).toISOString().slice(0, 13);
-    }
-  }
-
-  const resolved: CityPinWeather[] = [];
-  for (const s of series) {
-    const snap = targetUtcHour ? (s.hourlyByUtcHour[targetUtcHour] ?? null) : s.current;
-    if (!snap || !Number.isFinite(snap.temperature)) continue;
-    resolved.push({
-      id: s.id,
-      name: s.name,
-      latitude: s.latitude,
-      longitude: s.longitude,
-      temperature: snap.temperature,
-      weatherCode: snap.weatherCode,
-      isDay: snap.isDay,
-    });
-  }
-  return resolved;
 }
 
 export function computeTargetArchiveDates(todayIso: string, lastForecastIso: string): string[] {
