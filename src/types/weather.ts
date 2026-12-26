@@ -59,6 +59,10 @@ export interface ModuleToggles {
   mapLayerSnowDepth: boolean;
   mapLayerAirQuality: boolean;
 
+  // Map controls
+  mapZoomButtons: boolean;
+  mapLeftHand: boolean;
+
   // Conditional behavior & optional features
   hideUvOnHomeWhenLow: boolean;
   enableGeolocation: boolean;

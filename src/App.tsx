@@ -86,6 +86,7 @@ export function App() {
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [geoLoading, setGeoLoading] = useState(false);
+  const [cityFocusSeq, setCityFocusSeq] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const [favTempsTick, setFavTempsTick] = useState(0);
 
@@ -740,6 +741,7 @@ export function App() {
       setGeoLoading(false);
       closeMobileDayDetails({ restoreScroll: false });
       setActiveCity(city);
+      setCityFocusSeq((n) => n + 1);
       setHovered(null);
       setFocusedDay(null);
       setSingleDayDate(null);
@@ -799,15 +801,22 @@ export function App() {
           latitude: pos.coords.latitude,
           longitude: pos.coords.longitude,
         });
+        setCityFocusSeq((n) => n + 1);
         setHovered(null);
         setFocusedDay(null);
         setSingleDayDate(null);
         setReturnHighlightDate(null);
       },
-      () => {
+      (err) => {
         if (reqId !== geoReqIdRef.current) return;
         setGeoLoading(false);
-        showNotice('Нет доступа к координатам');
+        if (err.code === 1) {
+          showNotice('Нет доступа к координатам');
+        } else if (err.code === 3) {
+          showNotice('Не удалось определить координаты вовремя');
+        } else {
+          showNotice('Не удалось определить местоположение');
+        }
       },
       { timeout: 8000 }
     );
@@ -845,6 +854,20 @@ export function App() {
     if (needsAirQuality) void runAirQualityFetch(true);
     if (needsMarine) void runMarineFetch(true);
   }, [runForecastFetch, runAirQualityFetch, runMarineFetch, needsAirQuality, needsMarine]);
+
+  const pulseHeaderButton = useCallback((el: HTMLButtonElement, blurAfter: boolean) => {
+    el.classList.remove('is-tapped');
+    void el.offsetWidth;
+    el.classList.add('is-tapped');
+    el.addEventListener(
+      'animationend',
+      () => {
+        el.classList.remove('is-tapped');
+      },
+      { once: true }
+    );
+    if (blurAfter) el.blur();
+  }, []);
 
   const handleGoHomeTop = useCallback(() => {
     setHovered(null);
@@ -1001,7 +1024,10 @@ export function App() {
               <button
                 type="button"
                 className="mini-brand-btn"
-                onClick={handleGoHomeTop}
+                onClick={(e) => {
+                  handleGoHomeTop();
+                  pulseHeaderButton(e.currentTarget, e.detail > 0);
+                }}
                 aria-label="На главную"
               >
                 <span className="brand">
@@ -1015,7 +1041,10 @@ export function App() {
               <button
                 type="button"
                 className="header-btn header-find-btn"
-                onClick={openSearchModal}
+                onClick={(e) => {
+                  pulseHeaderButton(e.currentTarget, e.detail > 0);
+                  openSearchModal();
+                }}
                 aria-label={`Поиск города · ${activeCity.name}`}
                 title={`Поиск города · ${activeCity.name}`}
               >
@@ -1027,7 +1056,10 @@ export function App() {
                 <button
                   type="button"
                   className="header-btn header-locate-btn"
-                  onClick={handleGeolocate}
+                  onClick={(e) => {
+                    pulseHeaderButton(e.currentTarget, e.detail > 0);
+                    handleGeolocate();
+                  }}
                   disabled={geoLoading}
                   aria-label="Найти меня"
                   title="Найти меня"
@@ -1046,7 +1078,10 @@ export function App() {
               <button
                 type="button"
                 className={`header-btn header-fav-btn ${activeIsFavorite ? 'is-fav' : ''}`}
-                onClick={() => handleToggleFavorite(activeCity)}
+                onClick={(e) => {
+                  pulseHeaderButton(e.currentTarget, e.detail > 0);
+                  handleToggleFavorite(activeCity);
+                }}
                 aria-label={
                   activeIsLastFavorite
                     ? `Последний избранный город · ${activeCity.name}`
@@ -1068,7 +1103,10 @@ export function App() {
               <button
                 type="button"
                 className="header-btn header-refresh-btn"
-                onClick={handleRefresh}
+                onClick={(e) => {
+                  pulseHeaderButton(e.currentTarget, e.detail > 0);
+                  handleRefresh();
+                }}
                 disabled={forecastLoading}
                 aria-label="Обновить прогноз"
                 title="Обновить прогноз"
@@ -1079,9 +1117,10 @@ export function App() {
               <button
                 type="button"
                 className="header-btn header-theme-btn"
-                onClick={() =>
-                  setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))
-                }
+                onClick={(e) => {
+                  pulseHeaderButton(e.currentTarget, e.detail > 0);
+                  setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }));
+                }}
                 aria-label={settings.theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
                 title={settings.theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
               >
@@ -1094,7 +1133,8 @@ export function App() {
                 aria-pressed={view === 'settings'}
                 aria-label="Настройки"
                 title="Настройки"
-                onClick={() => {
+                onClick={(e) => {
+                  pulseHeaderButton(e.currentTarget, e.detail > 0);
                   setHovered(null);
                   setView('settings');
                 }}
@@ -1144,6 +1184,10 @@ export function App() {
                 activeCity={activeCity}
                 settings={settings}
                 timeZone={forecast?.timezone ?? activeCity.timezone}
+                isMobile={isMobile}
+                cityFocusSeq={cityFocusSeq}
+                geoLoading={geoLoading}
+                onGeolocate={handleGeolocate}
               />
             ) : view === 'settings' ? (
               <SettingsView

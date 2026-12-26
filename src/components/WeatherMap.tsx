@@ -1,6 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getValueFromLatLong } from '@openmeteo/weather-map-layer';
-import { ChevronLeft, ChevronRight, Pause, Play, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  CloudRain,
+  Gauge,
+  Leaf,
+  Loader2,
+  LocateFixed,
+  Minus,
+  Pause,
+  Play,
+  Plus,
+  Snowflake,
+  Thermometer,
+  Wind,
+  X,
+} from 'lucide-react';
 import * as maplibregl from 'maplibre-gl';
 import {
   ensureOmProtocol,
@@ -31,6 +48,29 @@ interface WeatherMapProps {
   activeCity: City;
   settings: AppSettings;
   timeZone?: string;
+  isMobile: boolean;
+  cityFocusSeq: number;
+  geoLoading: boolean;
+  onGeolocate: () => void;
+}
+
+const RAIL_SLOT_W = 65;
+
+function renderLayerIcon(id: MapLayerId, size = 17): React.ReactNode {
+  switch (id) {
+    case 'precipitation':
+      return <CloudRain size={size} aria-hidden="true" />;
+    case 'temperature':
+      return <Thermometer size={size} aria-hidden="true" />;
+    case 'wind':
+      return <Wind size={size} aria-hidden="true" />;
+    case 'pressure':
+      return <Gauge size={size} aria-hidden="true" />;
+    case 'snow_depth':
+      return <Snowflake size={size} aria-hidden="true" />;
+    case 'air_quality':
+      return <Leaf size={size} aria-hidden="true" />;
+  }
 }
 
 interface Particle {
@@ -207,11 +247,22 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   activeCity,
   settings,
   timeZone,
+  isMobile,
+  cityFocusSeq,
+  geoLoading,
+  onGeolocate,
 }) => {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const dockRef = useRef<HTMLDivElement>(null);
+  const layerPickRef = useRef<HTMLDivElement>(null);
+  const layerTriggerRef = useRef<HTMLButtonElement>(null);
+  const desktopLayersRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const cityMarkerRef = useRef<maplibregl.Marker | null>(null);
+  const initialCityRef = useRef(activeCity);
+  const didMountCityEffectRef = useRef(false);
   const themeRef = useRef(settings.theme);
   const windFieldRef = useRef<WindGridField | null>(null);
   const styleReadyRef = useRef(false);
@@ -223,17 +274,29 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   const pointerDownRef = useRef<{ x: number; y: number; button: number } | null>(null);
   const probeSeqRef = useRef(0);
   const probeCoordsRef = useRef<{ lng: number; lat: number } | null>(null);
+  const railScrubRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startIndex: number;
+    dragged: boolean;
+  } | null>(null);
+  const suppressRailClickRef = useRef(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
 
   const visibleLayers = useMemo(
     () => MAP_LAYERS.filter((l) => isMapLayerEnabled(l.id, settings.toggles)),
     [settings.toggles]
   );
   const noLayersEnabled = visibleLayers.length === 0;
+  const isLeftHand = isMobile && settings.toggles.mapLeftHand;
 
   const [layerId, setLayerId] = useState<MapLayerId>(
     () => MAP_LAYERS.find((l) => isMapLayerEnabled(l.id, settings.toggles))?.id ?? 'precipitation'
   );
   const [displayedLayerId, setDisplayedLayerId] = useState<MapLayerId>(layerId);
+  const [layerMenuOpen, setLayerMenuOpen] = useState(false);
+  const [railDragPx, setRailDragPx] = useState(0);
+  const [isRailDragging, setIsRailDragging] = useState(false);
 
   useEffect(() => {
     if (visibleLayers.length > 0 && !visibleLayers.some((l) => l.id === layerId)) {
@@ -241,7 +304,49 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       setSelectedValidTimeIso(null);
       setIsPlaying(false);
     }
+    if (visibleLayers.length === 0) {
+      setIsPlaying(false);
+      setLayerMenuOpen(false);
+    }
   }, [layerId, visibleLayers]);
+
+  useEffect(() => {
+    if (!isMobile && layerMenuOpen) {
+      setLayerMenuOpen(false);
+    }
+  }, [isMobile, layerMenuOpen]);
+
+  useEffect(() => {
+    if (!layerMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (layerPickRef.current && !layerPickRef.current.contains(e.target as Node)) {
+        setLayerMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setLayerMenuOpen(false);
+        layerTriggerRef.current?.focus({ preventScroll: true });
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [layerMenuOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+        suppressClickTimerRef.current = null;
+      }
+    };
+  }, []);
   const [displayedModelId, setDisplayedModelId] = useState<string | null>(null);
   const [hasRenderedFrame, setHasRenderedFrame] = useState(false);
   const [manifests, setManifests] = useState<SpatialModelManifest[]>([]);
@@ -435,14 +540,16 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   // Initialize MapLibre GL map locked strictly to 2D (no rotation/pitch)
   useEffect(() => {
     ensureOmProtocol();
-    if (!containerRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
 
+    const startCity = initialCityRef.current;
     let map: maplibregl.Map;
     try {
       map = new maplibregl.Map({
-        container: containerRef.current,
-        style: getBaseStyleUrl(settings.theme),
-        center: [activeCity.longitude, activeCity.latitude],
+        container,
+        style: getBaseStyleUrl(themeRef.current),
+        center: [startCity.longitude, startCity.latitude],
         zoom: 5.4,
         minZoom: 2.2,
         maxZoom: 12,
@@ -468,20 +575,37 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     map.keyboard.disableRotation();
 
     setMapInitError(null);
-    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     mapRef.current = map;
-    themeRef.current = settings.theme;
     styleReadyRef.current = false;
 
+    const cityDotEl = document.createElement('div');
+    cityDotEl.className = 'map-city-dot';
+    cityMarkerRef.current = new maplibregl.Marker({ element: cityDotEl })
+      .setLngLat([startCity.longitude, startCity.latitude])
+      .addTo(map);
+
+    let userToggledAttrib = false;
+    const attribToggleBtn = container.querySelector('.maplibregl-ctrl-attrib-button');
+    const onAttribToggleClick = () => {
+      userToggledAttrib = true;
+    };
+    attribToggleBtn?.addEventListener('click', onAttribToggleClick);
+
     const collapseMobileAttribution = () => {
-      if (window.innerWidth > 720) return;
-      const attrib = containerRef.current?.querySelector('.maplibregl-ctrl-attrib');
+      if (window.innerWidth > 720 || userToggledAttrib) return;
+      const attrib = container.querySelector('.maplibregl-ctrl-attrib');
       if (!attrib) return;
-      attrib.classList.remove('maplibregl-compact-show');
-      attrib.removeAttribute('open');
-      if ('open' in attrib) {
-        (attrib as HTMLDetailsElement).open = false;
+      if (attrib.classList.contains('maplibregl-compact-show') || attrib.hasAttribute('open')) {
+        attrib.classList.remove('maplibregl-compact-show');
+        attrib.removeAttribute('open');
+        if ('open' in attrib) {
+          (attrib as HTMLDetailsElement).open = false;
+        }
       }
+    };
+    const scheduleCollapseMobileAttribution = () => {
+      if (window.innerWidth > 720 || userToggledAttrib) return;
+      queueMicrotask(collapseMobileAttribution);
     };
     collapseMobileAttribution();
 
@@ -585,16 +709,38 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     const mapCanvas = map.getCanvas();
     mapCanvas.addEventListener('pointerdown', onPointerDown);
     map.on('style.load', onStyleLoad);
-    map.on('resize', collapseMobileAttribution);
+    map.on('styledata', scheduleCollapseMobileAttribution);
+    map.on('sourcedata', scheduleCollapseMobileAttribution);
+    map.on('resize', scheduleCollapseMobileAttribution);
     map.on('move', onMove);
     map.on('movestart', onMoveStart);
     map.on('moveend', onMoveEnd);
     map.on('click', onMapClick);
     map.on('error', onMapError);
 
+    // Observe container size, visualViewport & orientation so WebGL canvas stays sharp on mobile rotation/URL bar shifts
+    let resizeRafId = 0;
+    const scheduleMapResize = () => {
+      if (resizeRafId) return;
+      resizeRafId = window.requestAnimationFrame(() => {
+        resizeRafId = 0;
+        if (mapRef.current === map) {
+          map.resize();
+        }
+      });
+    };
+
+    let containerResizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      containerResizeObserver = new ResizeObserver(scheduleMapResize);
+      containerResizeObserver.observe(container);
+    }
+    window.visualViewport?.addEventListener('resize', scheduleMapResize);
+    window.addEventListener('orientationchange', scheduleMapResize);
+
     // Observe attribution control height so .map-bottom-bar never overlaps expanded attribution
     let attribObserver: ResizeObserver | null = null;
-    const attribEl = containerRef.current.querySelector('.maplibregl-ctrl-bottom-right');
+    const attribEl = container.querySelector('.maplibregl-ctrl-bottom-right');
     if (attribEl && wrapperRef.current && typeof ResizeObserver !== 'undefined') {
       const wrapper = wrapperRef.current;
       const syncAttribHeight = () => {
@@ -608,6 +754,13 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
 
     return () => {
       attribObserver?.disconnect();
+      containerResizeObserver?.disconnect();
+      window.visualViewport?.removeEventListener('resize', scheduleMapResize);
+      window.removeEventListener('orientationchange', scheduleMapResize);
+      if (resizeRafId) {
+        window.cancelAnimationFrame(resizeRafId);
+        resizeRafId = 0;
+      }
       if (boundsTimerRef.current !== null) {
         window.clearTimeout(boundsTimerRef.current);
         boundsTimerRef.current = null;
@@ -616,9 +769,14 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       styleReadyRef.current = false;
       activeFrameRef.current = null;
       pendingFrameRef.current = null;
+      cityMarkerRef.current?.remove();
+      cityMarkerRef.current = null;
+      attribToggleBtn?.removeEventListener('click', onAttribToggleClick);
       mapCanvas.removeEventListener('pointerdown', onPointerDown);
       map.off('style.load', onStyleLoad);
-      map.off('resize', collapseMobileAttribution);
+      map.off('styledata', scheduleCollapseMobileAttribution);
+      map.off('sourcedata', scheduleCollapseMobileAttribution);
+      map.off('resize', scheduleCollapseMobileAttribution);
       map.off('move', onMove);
       map.off('movestart', onMoveStart);
       map.off('moveend', onMoveEnd);
@@ -629,18 +787,33 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     };
   }, [flushRetiringFrames, sampleProbeAt]);
 
-  // Fly to newly selected active city
+  // Fly to newly selected active city or explicit geolocation update
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    cityMarkerRef.current?.setLngLat([activeCity.longitude, activeCity.latitude]);
+    if (!didMountCityEffectRef.current) {
+      didMountCityEffectRef.current = true;
+      return;
+    }
+    probeSeqRef.current += 1;
+    probeCoordsRef.current = null;
+    setPointProbe(null);
     map.easeTo({ center: [activeCity.longitude, activeCity.latitude], duration: 700 });
-  }, [activeCity.id, activeCity.latitude, activeCity.longitude]);
+  }, [activeCity.id, activeCity.latitude, activeCity.longitude, cityFocusSeq]);
 
-  // Switch basemap style on theme change
+  // Switch basemap style on theme change without leaving stale timers, probes or retiring frames
   useEffect(() => {
     const map = mapRef.current;
     if (!map || themeRef.current === settings.theme) return;
     themeRef.current = settings.theme;
+    if (boundsTimerRef.current !== null) {
+      window.clearTimeout(boundsTimerRef.current);
+      boundsTimerRef.current = null;
+    }
+    probeSeqRef.current += 1;
+    probeCoordsRef.current = null;
+    setPointProbe(null);
     flushRetiringFrames(map);
     styleReadyRef.current = false;
     activeFrameRef.current = null;
@@ -798,6 +971,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       }
 
       settled = true;
+      map.off('sourcedata', promoteIfReady);
+      map.off('idle', onIdle);
       if (nextGroup.fatalSourceError || (nextGroup.erroredTiles > 0 && nextGroup.loadedTiles === 0)) {
         removeFrameGroup(map, nextGroup);
         pendingFrameRef.current = null;
@@ -1157,15 +1332,6 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     };
   }, [layerId, displayedLayerId, windFetchTime, windFetchModelId, windDisplayTime, windDisplayModelId, refreshWindField, settings.theme]);
 
-  // Show ~9 clickable/scannable time ticks across the bottom bar
-  const stepPreview = useMemo(() => {
-    const start = Math.max(0, Math.min(timeIndex - 2, timelineSlots.length - 9));
-    return timelineSlots.slice(start, start + 9).map((iso, i) => ({
-      iso,
-      idx: start + i,
-    }));
-  }, [timelineSlots, timeIndex]);
-
   const statusError = mapInitError ?? styleError ?? manifestError ?? layerError;
   const isLayerBusy =
     !noLayersEnabled &&
@@ -1173,12 +1339,197 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       needsSupplementaryLookup ||
       layerLoading ||
       (!hasRenderedFrame && !statusError && !layerUnsupported));
+  const activeLayerMeta = MAP_LAYERS.find((l) => l.id === layerId) ?? visibleLayers[0] ?? MAP_LAYERS[0];
   const shownLayerMeta = MAP_LAYERS.find((l) => l.id === legendLayerId);
   const showLegend = !noLayersEnabled && (!layerUnsupported || hasRenderedFrame);
+  const showTimeline = !noLayersEnabled && timelineSlots.length > 0 && currentValidTime != null;
+
+  // Measure mobile bottom dock height so zoom buttons & attribution always clear it cleanly
+  useEffect(() => {
+    const wrapper = wrapperRef.current;
+    if (!wrapper) return;
+    if (!isMobile) {
+      wrapper.style.removeProperty('--map-dock-h');
+      return;
+    }
+    const dock = dockRef.current;
+    if (!dock) {
+      wrapper.style.setProperty('--map-dock-h', '0px');
+      return;
+    }
+    const syncDockHeight = () => {
+      const h = Math.ceil(dock.getBoundingClientRect().height);
+      wrapper.style.setProperty('--map-dock-h', `${h}px`);
+    };
+    syncDockHeight();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncDockHeight);
+    ro.observe(dock);
+    return () => ro.disconnect();
+  }, [isMobile, noLayersEnabled, showLegend, showTimeline]);
+
+  const handleSelectLayer = useCallback(
+    (nextLayerId: MapLayerId, fromMobileMenu = false, restoreFocus = false) => {
+      if (nextLayerId !== layerId) {
+        setLayerId(nextLayerId);
+        setSelectedValidTimeIso(null);
+        setIsPlaying(false);
+      }
+      if (fromMobileMenu) {
+        setLayerMenuOpen(false);
+        if (restoreFocus) {
+          layerTriggerRef.current?.focus({ preventScroll: true });
+        }
+      }
+    },
+    [layerId]
+  );
+
+  // Reveal active tab in desktop layers bar if overflowing horizontally
+  useEffect(() => {
+    if (isMobile) return;
+    const bar = desktopLayersRef.current;
+    const activeBtn = bar?.querySelector<HTMLElement>('.map-layer-pill.is-active');
+    if (bar && activeBtn) {
+      activeBtn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  }, [isMobile, layerId]);
+
+  const pulseMapButton = useCallback((el: HTMLButtonElement, blurAfter: boolean) => {
+    el.classList.remove('is-tapped');
+    // Force reflow so rapid repeated taps restart the animation cleanly
+    void el.offsetWidth;
+    el.classList.add('is-tapped');
+    el.addEventListener(
+      'animationend',
+      () => {
+        el.classList.remove('is-tapped');
+      },
+      { once: true }
+    );
+    if (blurAfter) el.blur();
+  }, []);
+
+  const handleZoomIn = useCallback(() => {
+    mapRef.current?.zoomIn({ duration: 220 });
+  }, []);
+
+  const handleZoomOut = useCallback(() => {
+    mapRef.current?.zoomOut({ duration: 220 });
+  }, []);
+
+  const handleRecenterCity = useCallback(() => {
+    mapRef.current?.easeTo({
+      center: [activeCity.longitude, activeCity.latitude],
+      zoom: 5.4,
+      duration: 500,
+    });
+  }, [activeCity.longitude, activeCity.latitude]);
+
+  const useMapGeolocation = isMobile && settings.toggles.enableGeolocation;
+
+  const handleRailPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    railScrubRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startIndex: timeIndex,
+      dragged: false,
+    };
+  };
+
+  const handleRailPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const scrub = railScrubRef.current;
+    if (!scrub || scrub.pointerId !== e.pointerId || timelineSlots.length === 0) return;
+    const dx = e.clientX - scrub.startX;
+    if (!scrub.dragged && Math.abs(dx) > 6) {
+      scrub.dragged = true;
+      setIsRailDragging(true);
+      if (isPlaying) setIsPlaying(false);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore if pointer capture is unsupported
+      }
+    }
+    if (!scrub.dragged) return;
+    const rawShift = -dx / RAIL_SLOT_W;
+    const targetIdx = Math.max(
+      0,
+      Math.min(timelineSlots.length - 1, Math.round(scrub.startIndex + rawShift))
+    );
+    const rawRemainder = (targetIdx - scrub.startIndex) * RAIL_SLOT_W + dx;
+    const clampedRemainder = Math.max(-24, Math.min(24, rawRemainder));
+    setRailDragPx(clampedRemainder);
+    if (targetIdx !== timeIndex && timelineSlots[targetIdx]) {
+      setSelectedValidTimeIso(timelineSlots[targetIdx]);
+    }
+  };
+
+  const finishRailScrub = (e: React.PointerEvent<HTMLDivElement>) => {
+    const scrub = railScrubRef.current;
+    if (!scrub || scrub.pointerId !== e.pointerId) return;
+    const wasDragged = scrub.dragged;
+    railScrubRef.current = null;
+    setIsRailDragging(false);
+    setRailDragPx(0);
+    if (wasDragged) {
+      suppressRailClickRef.current = true;
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+      }
+      suppressClickTimerRef.current = window.setTimeout(() => {
+        suppressRailClickRef.current = false;
+        suppressClickTimerRef.current = null;
+      }, 80);
+    }
+  };
+
+  const handleRailWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (timelineSlots.length < 2) return;
+    const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (Math.abs(delta) < 4) return;
+    if (isPlaying) setIsPlaying(false);
+    const step = delta > 0 ? 1 : -1;
+    const nextIdx = Math.max(0, Math.min(timelineSlots.length - 1, timeIndex + step));
+    if (nextIdx !== timeIndex && timelineSlots[nextIdx]) {
+      setSelectedValidTimeIso(timelineSlots[nextIdx]);
+    }
+  };
+
+  const statusContent = noLayersEnabled ? (
+    <span>Все слои карты отключены — включите нужные в «Настройках»</span>
+  ) : statusError ? (
+    <span className="is-error-text">{statusError}</span>
+  ) : layerUnsupported ? (
+    <span className="is-error-text">Выбранный слой не поддерживается моделью</span>
+  ) : isLayerBusy ? (
+    <span>
+      Загрузка слоя…
+      {hasRenderedFrame &&
+      displayedValidTime &&
+      (displayedLayerId !== layerId || displayedValidTime !== currentValidTime)
+        ? ` (показано ${MAP_LAYERS.find((l) => l.id === displayedLayerId)?.label.toLowerCase()}, ${formatTimelineTime(displayedValidTime, timeZone, true)})`
+        : ''}
+    </span>
+  ) : displayedModelId ? (
+    <span>
+      Модель: <strong>{displayedModelId.toUpperCase()}</strong>
+      {displayedLayerId === 'wind' ? ' · частицы ветра' : ''}
+      {displayedLayerId === 'pressure' ? ' · изобары' : ''}
+    </span>
+  ) : (
+    <span>Загрузка слоёв…</span>
+  );
+
+  const midSlotIndex = Math.floor((timelineSlots.length - 1) / 2);
 
   return (
-    <div className="weather-map-page">
-      <div ref={wrapperRef} className="weather-map-container">
+    <div className={`weather-map-page ${isLeftHand ? 'is-left-hand' : ''}`}>
+      <div
+        ref={wrapperRef}
+        className={`weather-map-container ${isLeftHand ? 'is-left-hand' : ''}`}
+      >
         {mapInitError ? (
           <div className="map-fallback-state">
             <div className="card state-card">
@@ -1233,151 +1584,369 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
               </div>
             )}
 
-            {/* Top-left layer switcher & model status stacked cleanly */}
-            <div className="map-top-left">
-              {visibleLayers.length > 0 && (
-                <div className="map-layers-bar" role="tablist" aria-label="Слои карты">
-                  {visibleLayers.map((layer) => (
-                    <button
-                      key={layer.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={layerId === layer.id}
-                      className={`map-layer-pill ${layerId === layer.id ? 'is-active' : ''}`}
-                      onClick={() => {
-                        if (layer.id === layerId) return;
-                        setLayerId(layer.id);
-                        setSelectedValidTimeIso(null);
-                        setIsPlaying(false);
-                      }}
-                    >
-                      {layer.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              <div className="map-status-chip">
-                {noLayersEnabled ? (
-                  <span>Все слои карты отключены — включите нужные в «Настройках»</span>
-                ) : statusError ? (
-                  <span className="is-error-text">{statusError}</span>
-                ) : layerUnsupported ? (
-                  <span className="is-error-text">Выбранный слой не поддерживается моделью</span>
-                ) : isLayerBusy ? (
-                  <span>
-                    Загрузка слоя…
-                    {hasRenderedFrame &&
-                    displayedValidTime &&
-                    (displayedLayerId !== layerId || displayedValidTime !== currentValidTime)
-                      ? ` (показано ${MAP_LAYERS.find((l) => l.id === displayedLayerId)?.label.toLowerCase()}, ${formatTimelineTime(displayedValidTime, timeZone, true)})`
-                      : ''}
-                  </span>
-                ) : displayedModelId ? (
-                  <span>
-                    Модель: <strong>{displayedModelId.toUpperCase()}</strong>
-                    {displayedLayerId === 'wind' ? ' · частицы ветра' : ''}
-                    {displayedLayerId === 'pressure' ? ' · изобары' : ''}
-                  </span>
-                ) : (
-                  <span>Загрузка слоёв…</span>
-                )}
-              </div>
-            </div>
-
-            {/* Bottom bar: timeline scrubber + color legend */}
-            <div className="map-bottom-bar">
-              {!noLayersEnabled && timelineSlots.length > 0 && currentValidTime ? (
-                <div className="map-timeline-card">
-                  <div className="map-timeline-controls">
-                    <button
-                      type="button"
-                      className="map-icon-btn"
-                      onClick={() => setIsPlaying((p) => !p)}
-                      title={isPlaying ? 'Пауза' : 'Автовоспроизведение'}
-                    >
-                      {isPlaying ? <Pause size={16} /> : <Play size={16} />}
-                    </button>
-                    <button
-                      type="button"
-                      className="map-icon-btn"
-                      onClick={() =>
-                        setSelectedValidTimeIso(timelineSlots[Math.max(0, timeIndex - 1)])
-                      }
-                      disabled={timeIndex <= 0}
-                      aria-label="Предыдущий шаг"
-                    >
-                      <ChevronLeft size={16} />
-                    </button>
-                    <div className="map-timeline-now">
-                      <span className="map-timeline-day">
-                        {formatTimelineDay(effectiveShownTime ?? currentValidTime, timeZone)}
-                      </span>
-                      <span className="map-timeline-hour">
-                        {formatTimelineTime(effectiveShownTime ?? currentValidTime, timeZone, true)}
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      className="map-icon-btn"
-                      onClick={() =>
-                        setSelectedValidTimeIso(
-                          timelineSlots[Math.min(timelineSlots.length - 1, timeIndex + 1)]
-                        )
-                      }
-                      disabled={timeIndex >= timelineSlots.length - 1}
-                      aria-label="Следующий шаг"
-                    >
-                      <ChevronRight size={16} />
-                    </button>
-                  </div>
-
-                  <div className="map-timeline-ticks">
-                    {stepPreview.map(({ iso, idx }) => (
+            {/* Desktop top-left layer switcher & model status */}
+            {!isMobile && (
+              <div className="map-top-left">
+                {visibleLayers.length > 0 && (
+                  <div
+                    ref={desktopLayersRef}
+                    className="map-layers-bar"
+                    role="tablist"
+                    aria-label="Слои карты"
+                  >
+                    {visibleLayers.map((layer) => (
                       <button
-                        key={iso}
+                        key={layer.id}
                         type="button"
-                        className={`map-tick ${idx === timeIndex ? 'is-active' : ''}`}
-                        onClick={() => setSelectedValidTimeIso(iso)}
+                        role="tab"
+                        aria-selected={layerId === layer.id}
+                        className={`map-layer-pill ${layerId === layer.id ? 'is-active' : ''}`}
+                        onClick={() => handleSelectLayer(layer.id, false)}
                       >
-                        {formatTimelineTime(iso, timeZone)}
+                        {layer.label}
                       </button>
                     ))}
                   </div>
+                )}
+
+                <div className="map-status-chip" role="status" aria-live="polite">
+                  {statusContent}
                 </div>
-              ) : (
-                <div />
+              </div>
+            )}
+
+            {/* Mobile top status chip (opposite layer dropdown) & current-layer dropdown */}
+            {isMobile && (
+              <>
+                <div
+                  className={`map-status-chip map-mobile-status ${noLayersEnabled ? 'is-full-row' : ''}`}
+                  role="status"
+                  aria-live="polite"
+                >
+                  {statusContent}
+                </div>
+
+                {visibleLayers.length > 0 && (
+                  <div
+                    ref={layerPickRef}
+                    className={`map-layer-pick ${layerMenuOpen ? 'is-open' : ''}`}
+                  >
+                    <button
+                      ref={layerTriggerRef}
+                      type="button"
+                      className="map-layer-pick-trigger"
+                      aria-expanded={layerMenuOpen}
+                      aria-haspopup="listbox"
+                      onClick={() => setLayerMenuOpen((o) => !o)}
+                    >
+                      {renderLayerIcon(activeLayerMeta.id, 17)}
+                      <span className="map-layer-pick-label">{activeLayerMeta.label}</span>
+                      <ChevronDown
+                        size={16}
+                        className="map-layer-pick-chevron"
+                        aria-hidden="true"
+                      />
+                    </button>
+
+                    {layerMenuOpen && (
+                      <div className="map-layer-pick-menu" role="listbox" aria-label="Слои карты">
+                        {visibleLayers.map((layer) => (
+                          <button
+                            key={layer.id}
+                            type="button"
+                            role="option"
+                            aria-selected={layerId === layer.id}
+                            className={`map-layer-pick-option ${layerId === layer.id ? 'is-active' : ''}`}
+                            onClick={(e) => handleSelectLayer(layer.id, true, e.detail === 0)}
+                          >
+                            {renderLayerIcon(layer.id, 17)}
+                            <span>{layer.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* Zoom +/- (optional via mapZoomButtons) + single Locate / Recenter button */}
+            <div className="map-zoom-stack" role="group" aria-label="Управление картой">
+              {settings.toggles.mapZoomButtons && (
+                <>
+                  <button
+                    type="button"
+                    className="map-zoom-btn"
+                    onClick={(e) => {
+                      handleZoomIn();
+                      pulseMapButton(e.currentTarget, e.detail > 0);
+                    }}
+                    aria-label="Приблизить"
+                    title="Приблизить"
+                  >
+                    <Plus size={18} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="map-zoom-btn"
+                    onClick={(e) => {
+                      handleZoomOut();
+                      pulseMapButton(e.currentTarget, e.detail > 0);
+                    }}
+                    aria-label="Отдалить"
+                    title="Отдалить"
+                  >
+                    <Minus size={18} aria-hidden="true" />
+                  </button>
+                </>
               )}
 
-              {showLegend && (
-                <div className="map-legend-card">
-                  <div className="map-legend-head">
-                    <span>{shownLayerMeta?.label}</span>
-                    <span className="muted">{legend.unit}</span>
-                  </div>
-                  <div className="map-legend-bar" style={{ background: legend.gradientCss }} />
-                  <div className="map-legend-labels">
-                    {legend.ticks.map((tick, idx) => (
-                      <span
-                        key={`${tick.label}-${idx}`}
-                        className="map-legend-tick"
-                        style={{
-                          left: `${tick.pct}%`,
-                          transform:
-                            tick.pct <= 2
-                              ? 'translateX(0)'
-                              : tick.pct >= 96
-                                ? 'translateX(-100%)'
-                                : 'translateX(-50%)',
-                        }}
-                      >
-                        {tick.label}
-                      </span>
-                    ))}
-                  </div>
-                </div>
+              {useMapGeolocation ? (
+                <button
+                  type="button"
+                  className="map-zoom-btn map-locate-btn"
+                  onClick={(e) => {
+                    onGeolocate();
+                    pulseMapButton(e.currentTarget, e.detail > 0);
+                  }}
+                  disabled={geoLoading}
+                  aria-label="Найти меня"
+                  title="Найти меня"
+                >
+                  {geoLoading ? (
+                    <Loader2 size={18} className="is-spinning" aria-hidden="true" />
+                  ) : (
+                    <svg
+                      width="17"
+                      height="17"
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      aria-hidden="true"
+                    >
+                      <path d="M21 3 3 10.7l7.8 2.5L13.3 21Z" />
+                    </svg>
+                  )}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="map-zoom-btn map-locate-btn"
+                  onClick={(e) => {
+                    handleRecenterCity();
+                    pulseMapButton(e.currentTarget, e.detail > 0);
+                  }}
+                  aria-label="К текущему местоположению"
+                  title="К текущему местоположению"
+                >
+                  <LocateFixed size={18} aria-hidden="true" />
+                </button>
               )}
             </div>
+
+            {/* Desktop bottom bar: timeline scrubber + color legend */}
+            {!isMobile && (
+              <div className="map-bottom-bar">
+                {showTimeline ? (
+                  <div className="map-timeline-card">
+                    <div className="map-timeline-controls">
+                      <button
+                        type="button"
+                        className="map-icon-btn map-play-btn"
+                        onClick={() => setIsPlaying((p) => !p)}
+                        aria-label={isPlaying ? 'Пауза' : 'Проиграть'}
+                        title={isPlaying ? 'Пауза' : 'Проиграть'}
+                      >
+                        {isPlaying ? <Pause size={16} /> : <Play size={16} />}
+                      </button>
+                      <button
+                        type="button"
+                        className="map-icon-btn"
+                        onClick={() => {
+                          setIsPlaying(false);
+                          setSelectedValidTimeIso(timelineSlots[Math.max(0, timeIndex - 1)]);
+                        }}
+                        disabled={timeIndex <= 0}
+                        aria-label="Предыдущий шаг"
+                        title="Предыдущий шаг"
+                      >
+                        <ChevronLeft size={16} />
+                      </button>
+                      <div className="map-timeline-now">
+                        <span className="map-timeline-day">
+                          {formatTimelineDay(effectiveShownTime ?? currentValidTime, timeZone)}
+                        </span>
+                        <span className="map-timeline-sep" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="map-timeline-hour">
+                          {formatTimelineTime(effectiveShownTime ?? currentValidTime, timeZone, true)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        className="map-icon-btn"
+                        onClick={() => {
+                          setIsPlaying(false);
+                          setSelectedValidTimeIso(
+                            timelineSlots[Math.min(timelineSlots.length - 1, timeIndex + 1)]
+                          );
+                        }}
+                        disabled={timeIndex >= timelineSlots.length - 1}
+                        aria-label="Следующий шаг"
+                        title="Следующий шаг"
+                      >
+                        <ChevronRight size={16} />
+                      </button>
+                    </div>
+
+                    {timelineSlots.length > 1 && (
+                      <>
+                        <input
+                          type="range"
+                          className="map-timeline-range"
+                          min={0}
+                          max={timelineSlots.length - 1}
+                          step={1}
+                          value={timeIndex}
+                          aria-label="Время на карте"
+                          onChange={(e) => {
+                            setIsPlaying(false);
+                            const nextIdx = Number(e.target.value);
+                            if (timelineSlots[nextIdx]) {
+                              setSelectedValidTimeIso(timelineSlots[nextIdx]);
+                            }
+                          }}
+                        />
+                        <div className="map-timeline-range-labels">
+                          <span>
+                            {defaultIndex === 0
+                              ? 'Сейчас'
+                              : formatTimelineTime(timelineSlots[0], timeZone)}
+                          </span>
+                          <span>{formatTimelineTime(timelineSlots[midSlotIndex], timeZone)}</span>
+                          <span>
+                            {formatTimelineTime(
+                              timelineSlots[timelineSlots.length - 1],
+                              timeZone
+                            )}
+                          </span>
+                        </div>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <div />
+                )}
+
+                {showLegend && (
+                  <div className="map-legend-card">
+                    <div className="map-legend-head">
+                      <span>{shownLayerMeta?.label}</span>
+                      <span className="muted">{legend.unit}</span>
+                    </div>
+                    <div className="map-legend-bar" style={{ background: legend.gradientCss }} />
+                    <div className="map-legend-labels">
+                      {legend.ticks.map((tick, idx) => (
+                        <span
+                          key={`${tick.label}-${idx}`}
+                          className="map-legend-tick"
+                          style={{
+                            left: `${tick.pct}%`,
+                            transform:
+                              tick.pct <= 2
+                                ? 'translateX(0)'
+                                : tick.pct >= 96
+                                  ? 'translateX(-100%)'
+                                  : 'translateX(-50%)',
+                          }}
+                        >
+                          {tick.label}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Mobile bottom dock: thin color scale stacked above scrollable time rail + play/pause */}
+            {isMobile && !noLayersEnabled && (showLegend || showTimeline) && (
+              <div ref={dockRef} className="map-mobile-dock">
+                {showLegend && (
+                  <div className="map-mobile-scale" aria-label={`Шкала: ${shownLayerMeta?.label}, ${legend.unit}`}>
+                    <div
+                      className="map-mobile-scale-bar"
+                      style={{ background: legend.gradientCss }}
+                    />
+                    <div className="map-mobile-scale-ticks">
+                      {legend.ticks.map((tick, idx) => (
+                        <span key={`${tick.label}-${idx}`}>{tick.label}</span>
+                      ))}
+                      <span className="map-mobile-scale-unit">{legend.unit}</span>
+                    </div>
+                  </div>
+                )}
+
+                {showTimeline && (
+                  <div className="map-mobile-clock">
+                    <button
+                      type="button"
+                      className="map-mobile-play-btn"
+                      onClick={(e) => {
+                        setIsPlaying((p) => !p);
+                        if (e.detail > 0) e.currentTarget.blur();
+                      }}
+                      aria-label={isPlaying ? 'Пауза' : 'Проиграть'}
+                      title={isPlaying ? 'Пауза' : 'Проиграть'}
+                    >
+                      {isPlaying ? <Pause size={18} /> : <Play size={18} />}
+                    </button>
+
+                    <div
+                      className="map-rail-window"
+                      onPointerDown={handleRailPointerDown}
+                      onPointerMove={handleRailPointerMove}
+                      onPointerUp={finishRailScrub}
+                      onPointerCancel={finishRailScrub}
+                      onLostPointerCapture={finishRailScrub}
+                      onWheel={handleRailWheel}
+                    >
+                      <div
+                        className={`map-rail ${isRailDragging ? 'is-dragging' : ''}`}
+                        style={{
+                          transform: `translateX(${-timeIndex * RAIL_SLOT_W - RAIL_SLOT_W / 2 + railDragPx}px)`,
+                        }}
+                      >
+                        {timelineSlots.map((iso, idx) => {
+                          const isCurrent = idx === timeIndex;
+                          const label =
+                            idx === defaultIndex ? 'Сейчас' : formatTimelineTime(iso, timeZone);
+                          return (
+                            <button
+                              key={iso}
+                              type="button"
+                              className={`map-rail-slot ${isCurrent ? 'is-active' : ''}`}
+                              aria-pressed={isCurrent}
+                              aria-label={`${formatTimelineDay(iso, timeZone)}, ${formatTimelineTime(iso, timeZone, true)}`}
+                              onClick={() => {
+                                if (suppressRailClickRef.current) return;
+                                setIsPlaying(false);
+                                setSelectedValidTimeIso(iso);
+                              }}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <span className="map-rail-date" aria-hidden="true">
+                        {formatTimelineDay(effectiveShownTime ?? currentValidTime, timeZone)}
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </>
         )}
       </div>

@@ -42,6 +42,9 @@ export const DEFAULT_TOGGLES: ModuleToggles = {
   mapLayerSnowDepth: true,
   mapLayerAirQuality: true,
 
+  mapZoomButtons: true,
+  mapLeftHand: false,
+
   hideUvOnHomeWhenLow: false,
   enableGeolocation: true,
   weatherAnimations: true,

@@ -52,6 +52,19 @@ const MAP_LAYER_TOGGLES: ToggleRowSpec[] = [
   },
 ];
 
+const MAP_CONTROL_TOGGLES: ToggleRowSpec[] = [
+  {
+    key: 'mapZoomButtons',
+    label: 'Кнопки масштаба на карте',
+    desc: 'Кнопки + и − на карте; масштаб жестами и колесом работает независимо',
+  },
+  {
+    key: 'mapLeftHand',
+    label: 'Режим для левшей',
+    desc: 'На телефоне переносит кнопки карты и выбор слоя налево, а воспроизведение — зеркально',
+  },
+];
+
 const HOME_TOGGLES: ToggleRowSpec[] = [
   { key: 'homeHourly', label: 'По часам', desc: 'Ближайшие 24 часа под текущей погодой' },
   {
@@ -407,6 +420,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           'Слои на карте',
           'Выбирай, какие погодные слои показывать в разделе «Карта»',
           MAP_LAYER_TOGGLES
+        )}
+      {settings.toggles.tabMap &&
+        renderToggleGroup(
+          'Управление на карте',
+          'Кнопки масштаба и раскладка для одной руки',
+          MAP_CONTROL_TOGGLES
         )}
       {renderToggleGroup('На главной', 'Собери свой главный экран', HOME_TOGGLES, true)}
       {renderToggleGroup(
