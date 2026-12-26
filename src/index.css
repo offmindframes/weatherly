@@ -39,6 +39,15 @@
   --map-icon-filter: invert(1) opacity(0.88);
   --mini-scrim: linear-gradient(180deg, rgba(23, 23, 52, 0.04) 0%, rgba(23, 23, 52, 0.26) 100%);
   --map-error-text: #ff8a91;
+  --solar: #ffbd66;
+  --good: #82dfb1;
+  --medium: #ffce79;
+  --strong: #ffad7a;
+  --severe: #ff8a91;
+  --rare: #cbb6ff;
+  --moon-shade: #433a69;
+  --moon-light: #fff4d2;
+  --moon-ring: rgba(255, 244, 210, 0.36);
   color-scheme: dark;
 }
 
@@ -81,6 +90,15 @@
   --map-icon-filter: none;
   --mini-scrim: linear-gradient(180deg, rgba(255, 252, 245, 0.02) 0%, rgba(41, 41, 73, 0.14) 100%);
   --map-error-text: #be3044;
+  --solar: #db7c19;
+  --good: #147854;
+  --medium: #936000;
+  --strong: #b94b18;
+  --severe: #be3044;
+  --rare: #7541b9;
+  --moon-shade: #433a69;
+  --moon-light: #fff4d2;
+  --moon-ring: rgba(67, 58, 105, 0.38);
   color-scheme: light;
 }
 
@@ -168,6 +186,30 @@ p {
 
 .is-weekend {
   color: var(--weekend) !important;
+}
+
+.grade {
+  font-weight: 680;
+}
+
+.grade-0 {
+  color: var(--good);
+}
+
+.grade-1 {
+  color: var(--medium);
+}
+
+.grade-2 {
+  color: var(--strong);
+}
+
+.grade-3 {
+  color: var(--severe);
+}
+
+.grade-4 {
+  color: var(--rare);
 }
 
 .dot {
@@ -419,14 +461,20 @@ p {
   position: sticky;
   top: 0;
   z-index: 20;
+  isolation: isolate;
+  --header-fill: 0;
   background: transparent;
-  border-bottom: 1px solid transparent;
-  transition: background 0.16s ease, border-color 0.16s ease;
 }
 
-.top-bar.is-scrolled {
+.top-bar::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
   background: var(--bg);
-  border-bottom-color: var(--edge);
+  border-bottom: 1px solid var(--edge);
+  opacity: var(--header-fill, 0);
+  pointer-events: none;
 }
 
 .top-bar-inner {
@@ -771,6 +819,56 @@ p {
 
 .modal-star-btn.is-fav {
   color: var(--accent);
+}
+
+.modal-confirm-sheet {
+  gap: 12px;
+}
+
+.modal-confirm-text {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.modal-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.modal-cancel-btn,
+.modal-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 42px;
+  padding: 0 18px;
+  border-radius: 14px;
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.modal-cancel-btn {
+  border: 1px solid var(--edge);
+  background: var(--wash);
+  color: var(--ink);
+}
+
+.modal-cancel-btn:hover {
+  background: rgba(152, 173, 215, 0.14);
+}
+
+.modal-primary-btn {
+  border: 0;
+  background: var(--pill-bg);
+  color: var(--pill-ink);
+}
+
+.modal-primary-btn:hover {
+  filter: brightness(0.96);
 }
 
 .app-notice {
@@ -1331,62 +1429,145 @@ p {
   color: var(--accent);
 }
 
-/* ==================== WELLNESS GRID (NO HORIZONTAL SCROLL) ==================== */
+/* ==================== WELLNESS GRID (POGODA I SAMOCHUVSTVIE) ==================== */
 .wellness-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 
 .wellness-card {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 15px 16px;
-  border-radius: 18px;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 14px 16px;
+  border-radius: 20px;
   border: 1px solid var(--edge);
   background: linear-gradient(140deg, var(--wash), transparent), var(--surface);
+  color: var(--ink);
   box-shadow: var(--shadow-card);
   text-align: left;
+  min-width: 0;
+}
+
+.metric-tone-lavender {
+  background: #c9c4fc;
+  color: #292344;
+  --muted: #494375;
+  --text-muted: #494375;
+  --text-secondary: #494375;
+  --accent: #4b408a;
+  border-color: rgba(41, 35, 68, 0.08);
+}
+
+.metric-tone-surface {
+  background: linear-gradient(140deg, var(--wash), transparent), var(--surface);
+  color: var(--ink);
+}
+
+.metric-tone-apricot {
+  background: #ffd7ad;
+  color: #392039;
+  --muted: #6d3440;
+  --text-muted: #6d3440;
+  --text-secondary: #6d3440;
+  --accent: #703339;
+  border-color: rgba(57, 32, 57, 0.08);
+}
+
+.metric-tone-mint {
+  background: #b2e2d9;
+  color: #233644;
+  --muted: #215353;
+  --text-muted: #215353;
+  --text-secondary: #215353;
+  --accent: #215353;
+  border-color: rgba(35, 54, 68, 0.08);
+}
+
+.metric-tone-peach {
+  background: #ffbc9b;
+  color: #392039;
+  --muted: #6d3440;
+  --text-muted: #6d3440;
+  --text-secondary: #6d3440;
+  --accent: #703339;
+  --moon-shade: #4e354f;
+  --moon-light: #fff6de;
+  --moon-ring: rgba(78, 53, 79, 0.42);
+  border-color: rgba(57, 32, 57, 0.08);
 }
 
 .wellness-card.is-clickable {
   cursor: pointer;
-  transition: border-color 0.15s ease, transform 0.15s ease;
+  transition: transform 0.15s ease, filter 0.15s ease, border-color 0.15s ease;
 }
 
 .wellness-card.is-clickable:hover {
-  border-color: var(--accent);
   transform: translateY(-1px);
+  filter: brightness(0.98);
+  border-color: var(--accent);
 }
 
 .wellness-label {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 12.5px;
-  color: var(--text-muted);
-  font-weight: 500;
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 560;
+  padding-right: 18px;
+}
+
+.wellness-label svg {
+  color: var(--accent);
+  flex-shrink: 0;
 }
 
 .wellness-value {
   display: inline-flex;
-  align-items: baseline;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  font-size: 20px;
-  font-weight: 700;
+  font-size: clamp(22px, 1.9cqw, 29px);
+  font-weight: 730;
+  letter-spacing: -0.04em;
+  line-height: 1.22;
+  margin: 5px 0 2px;
   font-variant-numeric: tabular-nums;
+}
+
+.wellness-value .breeze-arrow {
+  color: var(--accent);
+  margin-left: 2px;
 }
 
 .wellness-sub {
   font-size: 13px;
-  font-weight: 500;
-  color: var(--text-muted);
+  font-weight: 600;
+  color: var(--muted);
 }
 
 .wellness-foot {
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.wellness-chevron {
+  position: absolute;
+  top: 13px;
+  right: 12px;
+  color: var(--accent);
+  pointer-events: none;
+}
+
+.moon-phase-icon {
+  display: inline-block;
+  flex-shrink: 0;
 }
 
 .wind-arrow {
@@ -1395,16 +1576,61 @@ p {
   vertical-align: middle;
 }
 
+@container (max-width: 780px) {
+  .wellness-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .wellness-card:last-child:nth-child(odd) {
+    grid-column: span 2;
+  }
+}
+
 /* ==================== 10-DAY SPLINE CHART ==================== */
+.ten-day-header {
+  align-items: center;
+}
+
+.ten-day-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.ten-day-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ten-day-legend-item::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.ten-day-legend-item.is-day {
+  color: var(--curve-day);
+}
+
+.ten-day-legend-item.is-night {
+  color: var(--curve-night);
+}
+
 .ten-day-chart-scroll {
   overflow-x: auto;
   scrollbar-width: thin;
+  scrollbar-color: var(--edge) transparent;
 }
 
 .ten-day-chart-inner {
   position: relative;
-  min-width: 720px;
-  padding-left: 52px;
+  min-width: 670px;
 }
 
 .ten-day-grid {
@@ -1417,49 +1643,53 @@ p {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: 0 2px 10px;
-  border: 1px solid transparent;
-  border-radius: 14px;
+  padding: 10px 4px;
+  border: 0;
+  border-radius: 16px;
   background: transparent;
   cursor: pointer;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  transition: background 0.14s ease, box-shadow 0.14s ease;
 }
 
-.ten-day-col.is-alt {
-  background: var(--surface-alt);
+.ten-day-col.is-hovered,
+.ten-day-col:hover {
+  background: var(--edge);
 }
 
-.ten-day-col.is-today {
-  border-color: var(--border-strong);
-  background: var(--accent-soft);
-}
-
-.ten-day-col.is-hovered {
-  background: var(--surface-hover);
-  border-color: var(--accent);
+.ten-day-col.is-selected {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
 }
 
 .ten-day-col-top {
-  height: 72px;
+  height: 78px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 2px;
+  justify-content: flex-start;
+  gap: 3px;
 }
 
-.ten-day-chart-scroll.is-compact .ten-day-col-top {
-  height: 66px;
+[data-theme='light'] .ten-day-col .weather-icon,
+[data-theme='light'] .day-detail-card .weather-icon,
+[data-theme='light'] .day-compact-card .weather-icon,
+[data-theme='light'] .mobile-day-view .weather-icon {
+  filter: drop-shadow(0 2px 3px rgba(52, 76, 121, 0.17));
 }
 
 .ten-day-wd {
-  font-size: 13px;
-  font-weight: 650;
+  font-size: 12.5px;
+  font-weight: 620;
+  color: var(--muted);
+}
+
+.ten-day-col.is-selected .ten-day-wd {
+  color: var(--accent);
 }
 
 .ten-day-date {
-  font-size: 11px;
-  color: var(--text-muted);
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .ten-day-spacer {
@@ -1467,8 +1697,8 @@ p {
 }
 
 .ten-day-precip {
-  font-size: 11.5px;
-  color: var(--accent);
+  font-size: 12px;
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
   margin-top: 2px;
   min-height: 16px;
@@ -1476,45 +1706,26 @@ p {
 
 .ten-day-svg {
   position: absolute;
-  left: 52px;
-  width: calc(100% - 52px);
+  left: 0;
+  top: 104px;
+  width: 100%;
   pointer-events: none;
+  z-index: 2;
 }
 
 .ten-day-labels-overlay {
   position: absolute;
-  left: 52px;
-  width: calc(100% - 52px);
+  left: 0;
+  top: 104px;
+  width: 100%;
   pointer-events: none;
-}
-
-.curve-pill {
-  position: absolute;
-  left: -50px;
-  width: 42px;
-  text-align: center;
-  padding: 2px 0;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  transform: translateY(-50%);
-}
-
-.curve-pill-day {
-  background: rgba(76, 154, 255, 0.22);
-  color: var(--curve-day);
-}
-
-.curve-pill-night {
-  background: rgba(134, 146, 166, 0.22);
-  color: var(--text-secondary);
+  z-index: 3;
 }
 
 .curve-dot {
   position: absolute;
-  width: 8px;
-  height: 8px;
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
   transform: translate(-50%, -50%);
   border: 2px solid var(--surface);
@@ -1530,35 +1741,39 @@ p {
 
 .curve-temp {
   position: absolute;
-  font-size: 13px;
-  font-weight: 700;
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.35px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
 .curve-temp-day {
-  color: var(--text);
-  transform: translate(-50%, -145%);
+  color: var(--curve-day);
+  transform: translate(-50%, -148%);
 }
 
 .curve-temp-night {
-  color: var(--text-secondary);
-  transform: translate(-50%, 50%);
+  color: var(--curve-night);
+  transform: translate(-50%, 48%);
 }
 
-/* ==================== DAY DETAIL CARDS (10-DAY & TODAY) ==================== */
+/* ==================== DAY DETAIL CARDS (16-DAY DESKTOP & MOBILE COMPACT) ==================== */
 .day-cards-list {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--gap);
 }
 
 .day-detail-card {
-  padding: 18px 20px;
-  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+  padding: 19px 22px;
+  outline: none;
+  scroll-margin-top: 90px;
+  transition: border-color 0.25s ease, box-shadow 0.25s ease;
 }
 
-.day-detail-card.is-highlighted {
+.day-detail-card.is-highlighted,
+.day-compact-card.is-highlighted {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow-card);
 }
@@ -1568,28 +1783,41 @@ p {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
+}
+
+.day-detail-heading-row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
 }
 
 .day-detail-title {
-  font-size: 18px;
-  font-weight: 700;
-  margin-right: 10px;
+  margin: 0;
+  font-size: 20px;
+  font-weight: 740;
+  letter-spacing: -0.5px;
 }
 
 .day-detail-weekday {
-  font-size: 14px;
-  color: var(--text-muted);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.day-detail-weekday::first-letter {
+  text-transform: uppercase;
 }
 
 .day-detail-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 18px;
+  gap: 16px;
+  align-items: center;
 }
 
 .day-detail-body.has-side {
-  grid-template-columns: minmax(0, 1fr) 230px;
+  grid-template-columns: minmax(0, 1fr) clamp(208px, 19cqw, 256px);
 }
 
 .day-part-table-wrap {
@@ -1599,76 +1827,83 @@ p {
 .day-part-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13.5px;
+  font-size: clamp(13px, 1.05cqw, 14.5px);
 }
 
 .day-part-table th {
   text-align: left;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--text-muted);
-  padding: 0 10px 8px 0;
-  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 4px 10px 9px 0;
   white-space: nowrap;
 }
 
 .day-part-table td {
-  padding: 9px 10px 9px 0;
-  border-bottom: 1px solid var(--border);
+  padding: 10px 10px 10px 0;
+  border-top: 1px solid var(--edge);
   white-space: nowrap;
-}
-
-.day-part-table tr:last-child td {
-  border-bottom: none;
+  vertical-align: middle;
 }
 
 .part-label-cell {
-  font-weight: 600;
-  color: var(--text-secondary);
+  font-weight: 650;
+  color: var(--ink);
 }
 
 .part-temp-cell {
-  font-weight: 650;
+  font-weight: 660;
   font-variant-numeric: tabular-nums;
 }
 
 .part-temp-inner {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
 }
 
 .col-desc {
-  max-width: 165px;
+  max-width: 170px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-.part-wind-inner {
+.breeze {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.breeze-arrow {
+  margin-left: 4px;
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.breeze-dir {
+  color: var(--muted);
 }
 
 .gust-tag {
   font-size: 11px;
-  color: var(--text-muted);
-  background: var(--surface-alt);
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--edge);
   padding: 1px 5px;
-  border-radius: 6px;
+  border-radius: 7px;
 }
 
-.accent-col {
-  color: var(--accent);
+.part-precip-cell {
+  color: var(--cold);
 }
 
 .day-detail-side {
-  border-left: 1px solid var(--border);
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
+  border-left: 1px solid var(--edge);
+  padding-left: 16px;
+  display: grid;
   gap: 12px;
-  justify-content: center;
 }
 
 .daylight-arc {
@@ -1676,24 +1911,25 @@ p {
 }
 
 .daylight-arc-label {
-  font-size: 11.5px;
-  color: var(--text-muted);
-  font-weight: 600;
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 520;
 }
 
 .daylight-arc-duration {
-  font-size: 15px;
-  font-weight: 700;
+  font-size: 17px;
+  font-weight: 720;
   margin: 2px 0 4px;
   font-variant-numeric: tabular-nums;
+  letter-spacing: -0.03em;
 }
 
 .daylight-arc-svg {
-  width: 100%;
-  max-width: 196px;
+  width: 92%;
+  max-width: 198px;
   height: auto;
   display: block;
-  margin: 0 auto;
+  margin: 4px auto 0;
 }
 
 .daylight-arc-times {
@@ -1701,9 +1937,9 @@ p {
   justify-content: space-between;
   align-items: flex-start;
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
-  padding: 2px 4px 0;
+  padding: 4px 2px 0;
 }
 
 .daylight-arc-endpoint {
@@ -1715,12 +1951,18 @@ p {
 
 .daylight-sun-icon {
   display: block;
+  color: var(--solar);
+}
+
+.daylight-arc-polar-note {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
 }
 
 .day-side-metrics {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+  display: grid;
+  gap: 6px;
 }
 
 .side-metric-row {
@@ -1729,13 +1971,312 @@ p {
   align-items: center;
   gap: 8px;
   font-size: 12.5px;
-  color: var(--text-secondary);
+  color: var(--muted);
 }
 
 .side-metric-row strong {
-  color: var(--text);
-  font-weight: 600;
+  font-weight: 650;
   text-align: right;
+}
+
+.side-metric-row strong:not(.grade) {
+  color: var(--ink);
+}
+
+.side-moon-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+/* ==================== MOBILE COMPACT DAY CARDS ==================== */
+.day-compact-card {
+  width: 100%;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+  cursor: pointer;
+  scroll-margin-top: calc(76px + env(safe-area-inset-top));
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.15s ease;
+}
+
+.day-compact-card:hover {
+  border-color: var(--border-strong);
+}
+
+.day-compact-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.day-compact-head strong {
+  font-size: 16px;
+  font-weight: 720;
+  letter-spacing: -0.4px;
+  color: var(--ink);
+}
+
+.day-compact-chevron {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.day-compact-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.brief-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  font-size: clamp(12px, 3.4vw, 14px);
+}
+
+.brief-part-label {
+  width: 23%;
+  min-width: 60px;
+  color: var(--muted);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.brief-temp-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 1.08em;
+}
+
+.brief-temp-group b {
+  font-weight: 700;
+}
+
+.brief-feels {
+  font-size: 0.8em;
+  font-weight: 450;
+  color: var(--muted);
+}
+
+.brief-row .breeze {
+  margin-left: auto;
+  gap: 4px;
+  font-size: 0.94em;
+}
+
+.brief-row .breeze-arrow {
+  margin-left: 2px;
+}
+
+.brief-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  border-top: 1px solid var(--edge);
+  margin-top: 6px;
+  padding-top: 9px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.brief-foot-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.brief-foot-wind {
+  margin-left: auto;
+}
+
+/* ==================== MOBILE DAY DETAILS VIEW ==================== */
+.mobile-day-view {
+  gap: 12px;
+}
+
+.date-rail {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+
+.date-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.date-rail-btn {
+  min-height: 40px;
+  padding: 0 15px;
+  border: 1px solid var(--edge);
+  border-radius: 22px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.date-rail-btn.is-active {
+  background: var(--pill-bg);
+  color: var(--pill-ink);
+  border-color: transparent;
+  font-weight: 680;
+}
+
+.day-intro-card {
+  padding: 15px 16px;
+  background: linear-gradient(
+    115deg,
+    var(--surface),
+    color-mix(in srgb, var(--accent) 18%, var(--surface))
+  );
+}
+
+.day-intro-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.day-intro-text {
+  min-width: 0;
+}
+
+.day-intro-title {
+  font-size: 18px;
+  font-weight: 740;
+  letter-spacing: -0.45px;
+  line-height: 1.2;
+}
+
+.day-intro-desc {
+  margin-top: 3px;
+  font-size: 13.5px;
+  color: var(--muted);
+}
+
+.period-names-sticky {
+  position: sticky;
+  top: calc(64px + env(safe-area-inset-top));
+  z-index: 8;
+  padding: 8px 12px;
+  border-radius: 14px;
+  background: var(--dim);
+  border: 1px solid var(--edge);
+  font-size: 13px;
+  font-weight: 660;
+}
+
+.day-metric-card {
+  padding: 14px;
+}
+
+.day-metric-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 10px;
+}
+
+.day-metric-head h2 {
+  font-size: 17px;
+  font-weight: 730;
+  letter-spacing: -0.45px;
+}
+
+.day-metric-head small {
+  font-size: 12px;
+}
+
+.four-cols {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  text-align: center;
+  font-size: 13px;
+}
+
+.period-name-cell {
+  color: var(--ink);
+}
+
+.four-col-cell {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 4px;
+  padding: 2px 3px;
+  min-width: 0;
+}
+
+.four-col-cell + .four-col-cell {
+  border-left: 1px solid var(--edge);
+}
+
+.four-col-cell b {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.four-col-cell small {
+  font-size: 12px;
+}
+
+.day-precip-mm {
+  color: var(--cold);
+}
+
+.four-breeze {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+}
+
+.four-breeze-dir {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.four-breeze-dir .breeze-arrow {
+  margin-left: 0;
+}
+
+.pressure-line {
+  display: block;
+  width: 100%;
+  height: 46px;
+  color: var(--good);
+  margin: 2px 0 8px;
+}
+
+.day-end-card {
+  padding: 16px;
+  display: grid;
+  gap: 14px;
+}
+
+.day-end-card .daylight-arc-svg {
+  max-width: 214px;
+}
+
+.day-end-rows {
+  display: grid;
+  gap: 8px;
 }
 
 /* ==================== 30-DAY CALENDAR ==================== */
@@ -3402,6 +3943,34 @@ p {
     padding: 14px;
   }
 
+  .wellness-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+  }
+
+  .wellness-card {
+    padding: 12px 13px;
+    border-radius: 18px;
+  }
+
+  .wellness-card:last-child:nth-child(odd) {
+    grid-column: span 2;
+  }
+
+  .wellness-label {
+    font-size: 12.5px;
+    gap: 6px;
+  }
+
+  .wellness-value {
+    font-size: clamp(19px, 5.2vw, 23px);
+    margin: 4px 0 2px;
+  }
+
+  .wellness-foot {
+    font-size: 12px;
+  }
+
   .day-detail-card {
     padding: 14px;
   }
@@ -3515,51 +4084,8 @@ p {
     font-size: 12px;
   }
 
-  .wellness-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 9px;
-  }
-
-  .wellness-card {
-    padding: 11px 12px;
-    border-radius: 16px;
-    gap: 4px;
-  }
-
-  .wellness-label {
-    font-size: 11.5px;
-    gap: 5px;
-  }
-
-  .wellness-value {
-    font-size: 16.5px;
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-
-  .wellness-sub {
-    font-size: 11.5px;
-  }
-
-  .wellness-foot {
-    font-size: 11px;
-  }
-
   .ten-day-chart-inner {
-    min-width: 620px;
-    padding-left: 42px;
-  }
-
-  .ten-day-svg,
-  .ten-day-labels-overlay {
-    left: 42px;
-    width: calc(100% - 42px);
-  }
-
-  .curve-pill {
-    left: -40px;
-    width: 36px;
-    font-size: 9.5px;
+    min-width: 650px;
   }
 
   .day-detail-card {
@@ -3700,6 +4226,15 @@ p {
   .section-header h2,
   .card-heading h2 {
     font-size: 16px;
+  }
+
+  .ten-day-legend {
+    font-size: 11px;
+    gap: 7px;
+  }
+
+  .brief-part-label {
+    min-width: 52px;
   }
 }
 

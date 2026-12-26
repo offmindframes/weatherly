@@ -1,6 +1,6 @@
-import React from 'react';
-import { RefreshCw, RotateCcw } from 'lucide-react';
-import { DEFAULT_SETTINGS } from '../store/settings';
+import React, { useEffect, useState } from 'react';
+import { RefreshCw, RotateCcw, X } from 'lucide-react';
+import { createDefaultSettings } from '../store/settings';
 import {
   AppSettings,
   MiniMapPosition,
@@ -156,6 +156,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onUpdate,
   onRefresh,
 }) => {
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    if (!resetConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setResetConfirmOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [resetConfirmOpen]);
+
   const toggle = (key: keyof ModuleToggles) => {
     onUpdate({
       ...settings,
@@ -247,7 +261,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <button
           type="button"
           className="text-link settings-reset-btn"
-          onClick={() => onUpdate(DEFAULT_SETTINGS)}
+          onClick={() => setResetConfirmOpen(true)}
         >
           <RotateCcw size={15} />
           <span>Сбросить</span>
@@ -267,8 +281,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="theme-swatches">
           {(
             [
-              ['dark', 'Тёмная'],
               ['light', 'Светлая'],
+              ['dark', 'Тёмная'],
             ] as Array<[ThemeMode, string]>
           ).map(([val, lbl]) => (
             <button
@@ -401,6 +415,58 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         METRIC_TOGGLES
       )}
       {renderToggleGroup('Дополнительно', 'Сезонное поведение, геолокация и эффекты', EXTRA_TOGGLES)}
+
+      {resetConfirmOpen && (
+        <div
+          className="modal-shade"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setResetConfirmOpen(false);
+          }}
+        >
+          <section
+            className="modal-sheet modal-confirm-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reset-settings-modal-title"
+          >
+            <div className="modal-header">
+              <h2 id="reset-settings-modal-title">Сбросить настройки?</h2>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setResetConfirmOpen(false)}
+                aria-label="Закрыть"
+                title="Закрыть"
+              >
+                <X size={19} />
+              </button>
+            </div>
+            <p className="modal-confirm-text">
+              Оформление, единицы измерения и виджеты вернутся к исходным значениям. Избранные
+              города сохранятся.
+            </p>
+            <div className="modal-confirm-actions">
+              <button
+                type="button"
+                className="modal-cancel-btn"
+                onClick={() => setResetConfirmOpen(false)}
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                className="modal-primary-btn"
+                onClick={() => {
+                  onUpdate(createDefaultSettings());
+                  setResetConfirmOpen(false);
+                }}
+              >
+                Сбросить
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 };

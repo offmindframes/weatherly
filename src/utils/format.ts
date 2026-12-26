@@ -97,12 +97,37 @@ export function formatHourFromIso(iso: string | null): string {
   return match ? match[1] : iso.slice(11, 16) || '—';
 }
 
+export type PolarDaylightState = 'polar-night' | 'polar-day' | 'normal';
+
+export function getPolarDaylightState(
+  durationSeconds: number | null | undefined
+): PolarDaylightState {
+  if (durationSeconds == null || !Number.isFinite(durationSeconds)) return 'normal';
+  if (durationSeconds < 60) return 'polar-night';
+  if (durationSeconds >= 23 * 3600 + 59 * 60) return 'polar-day';
+  return 'normal';
+}
+
 export function formatDuration(seconds: number | null): string {
   if (seconds == null || !Number.isFinite(seconds)) return '—';
+  const polar = getPolarDaylightState(seconds);
+  if (polar === 'polar-night') return 'Полярная ночь';
+  if (polar === 'polar-day') return 'Полярный день';
   const totalMin = Math.max(0, Math.round(seconds / 60));
   const h = Math.floor(totalMin / 60);
   const m = totalMin % 60;
-  return `${h} ч ${m} мин`;
+  return `${h} ч ${String(m).padStart(2, '0')} мин`;
+}
+
+export function formatDaylightSubLabel(
+  sunrise: string | null,
+  sunset: string | null,
+  durationSeconds: number | null
+): string {
+  const polar = getPolarDaylightState(durationSeconds);
+  if (polar === 'polar-night') return 'Солнце не восходит';
+  if (polar === 'polar-day') return 'Солнце не заходит';
+  return `${formatHourFromIso(sunrise)} — ${formatHourFromIso(sunset)}`;
 }
 
 export function convertTemp(tempC: number, unit: TempUnit): number {

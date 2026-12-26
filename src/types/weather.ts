@@ -186,6 +186,7 @@ export interface DayPartSummary {
   pressureMsl: number | null;
   precipitation: number | null;
   precipitationProbability: number | null;
+  uvIndexMax: number | null;
 }
 
 export type DaySourceKind = 'past' | 'forecast' | 'climate-avg';

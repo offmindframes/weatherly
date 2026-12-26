@@ -47,6 +47,13 @@ export const DEFAULT_TOGGLES: ModuleToggles = {
   weatherAnimations: true,
 };
 
+export function getSystemDefaultTheme(): 'dark' | 'light' {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  }
+  return 'dark';
+}
+
 export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   tempUnit: 'c',
@@ -55,6 +62,14 @@ export const DEFAULT_SETTINGS: AppSettings = {
   miniMapPosition: 'below-hourly',
   toggles: DEFAULT_TOGGLES,
 };
+
+export function createDefaultSettings(): AppSettings {
+  return {
+    ...DEFAULT_SETTINGS,
+    theme: getSystemDefaultTheme(),
+    toggles: { ...DEFAULT_TOGGLES },
+  };
+}
 
 export const DEFAULT_CITIES: City[] = [
   {
@@ -236,9 +251,9 @@ function safeSetLocalStorageItem(key: string, value: string): boolean {
 export function loadSettings(): AppSettings {
   try {
     const raw = localStorage.getItem(SETTINGS_KEY);
-    if (!raw) return DEFAULT_SETTINGS;
+    if (!raw) return createDefaultSettings();
     const parsed = JSON.parse(raw);
-    if (!isPlainObject(parsed)) return DEFAULT_SETTINGS;
+    if (!isPlainObject(parsed)) return createDefaultSettings();
     const rawToggles = isPlainObject(parsed.toggles) ? parsed.toggles : {};
     const toggles: ModuleToggles = { ...DEFAULT_TOGGLES };
     for (const key of Object.keys(DEFAULT_TOGGLES) as Array<keyof ModuleToggles>) {
@@ -253,8 +268,12 @@ export function loadSettings(): AppSettings {
       parsed.miniMapPosition === 'below-hero' || parsed.miniMapPosition === 'auto'
         ? parsed.miniMapPosition
         : 'below-hourly';
+    const theme =
+      parsed.theme === 'light' || parsed.theme === 'dark'
+        ? parsed.theme
+        : getSystemDefaultTheme();
     return {
-      theme: parsed.theme === 'light' ? 'light' : 'dark',
+      theme,
       tempUnit: parsed.tempUnit === 'f' ? 'f' : 'c',
       windUnit: parsed.windUnit === 'kmh' ? 'kmh' : 'ms',
       pressureUnit: parsed.pressureUnit === 'hpa' ? 'hpa' : 'mmhg',
@@ -262,7 +281,7 @@ export function loadSettings(): AppSettings {
       toggles,
     };
   } catch {
-    return DEFAULT_SETTINGS;
+    return createDefaultSettings();
   }
 }
 

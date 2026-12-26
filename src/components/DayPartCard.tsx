@@ -1,15 +1,18 @@
 import React from 'react';
-import { Navigation } from 'lucide-react';
-import { AppSettings, UnifiedDay } from '../types/weather';
+import { ChevronRight, Droplets, Gauge } from 'lucide-react';
+import { AppSettings, DayPartSummary, UnifiedDay } from '../types/weather';
 import {
   aqiLabel,
   convertTemp,
   formatDayMonthFull,
   formatPercent,
   formatPrecip,
+  formatPressure,
   formatPressureShort,
+  formatRelativeDayLabel,
   formatTemp,
   formatWeekdayFull,
+  formatWeekdayShort,
   formatWindNumber,
   pressureUnitLabel,
   windDirectionLabel,
@@ -19,24 +22,191 @@ import { getMoonPhase } from '../utils/moon';
 import { getUvLevel, roundUvIndex } from '../utils/uv';
 import { describeWmo } from '../utils/wmo';
 import { DaylightArc } from './DaylightArc';
+import { MoonPhaseIcon } from './MoonPhaseIcon';
 import { WeatherIcon } from './WeatherIcon';
 
 interface DayPartCardProps {
   day: UnifiedDay;
+  todayIso: string;
   settings: AppSettings;
   nowTimeIso?: string;
   highlighted?: boolean;
   domId?: string;
+  isMobile?: boolean;
+  onOpenDetails?: (date: string) => void;
+}
+
+export function uvGradeIndex(uv: number): number {
+  const rounded = roundUvIndex(uv);
+  if (rounded <= 2) return 0;
+  if (rounded <= 5) return 1;
+  if (rounded <= 7) return 2;
+  if (rounded <= 10) return 3;
+  return 4;
+}
+
+export function aqiGradeIndex(aqi: number): number {
+  if (aqi <= 40) return 0;
+  if (aqi <= 60) return 1;
+  if (aqi <= 80) return 2;
+  if (aqi <= 100) return 3;
+  return 4;
+}
+
+export const WindArrowIcon: React.FC<{ direction: number }> = ({ direction }) => (
+  <svg
+    viewBox="0 0 16 16"
+    width="14"
+    height="14"
+    className="breeze-arrow"
+    style={{ transform: `rotate(${direction}deg)` }}
+    aria-hidden="true"
+  >
+    <path
+      d="M2 2 8 15 14 2 8 5Z"
+      fill="none"
+      stroke="currentColor"
+      strokeLinejoin="round"
+      strokeWidth="1.5"
+    />
+  </svg>
+);
+
+export function resolvePartAvgTemp(part: DayPartSummary): number | null {
+  if (part.tempAvg != null && Number.isFinite(part.tempAvg)) return part.tempAvg;
+  if (part.tempMin != null && part.tempMax != null) return (part.tempMin + part.tempMax) / 2;
+  return part.tempMax ?? part.tempMin ?? null;
+}
+
+export function shouldShowGust(
+  speedMs: number | null,
+  gustsMs: number | null,
+  windUnit: AppSettings['windUnit']
+): boolean {
+  if (gustsMs == null || !Number.isFinite(gustsMs)) return false;
+  if (speedMs == null || !Number.isFinite(speedMs)) return false;
+  if (gustsMs < speedMs + 1.5) return false;
+  return formatWindNumber(gustsMs, windUnit) !== formatWindNumber(speedMs, windUnit);
+}
+
+function formatDayHeadingPrefix(date: string, todayIso: string): string | null {
+  const rel = formatRelativeDayLabel(date, todayIso);
+  if (rel === 'Сегодня' || rel === 'Завтра' || rel === 'Вчера') return rel;
+  return null;
 }
 
 export const DayPartCard: React.FC<DayPartCardProps> = ({
   day,
+  todayIso,
   settings,
   nowTimeIso,
   highlighted = false,
   domId,
+  isMobile = false,
+  onOpenDetails,
 }) => {
   const { toggles, tempUnit, windUnit, pressureUnit } = settings;
+  const relPrefix = formatDayHeadingPrefix(day.date, todayIso);
+
+  if (isMobile) {
+    const mobileTitle = relPrefix
+      ? `${relPrefix}, ${formatDayMonthFull(day.date)}`
+      : `${formatWeekdayShort(day.date)}, ${formatDayMonthFull(day.date)}`;
+
+    const hasFooter =
+      (toggles.showHumidity && day.humidity != null) ||
+      (toggles.showPressure && day.pressureMsl != null) ||
+      toggles.showWind;
+
+    return (
+      <button
+        type="button"
+        id={domId}
+        className={`card day-compact-card ${highlighted ? 'is-highlighted' : ''}`}
+        onClick={() => onOpenDetails?.(day.date)}
+      >
+        <span className="day-compact-head">
+          <strong className={day.isWeekend ? 'is-weekend' : undefined}>{mobileTitle}</strong>
+          <ChevronRight size={18} className="day-compact-chevron" aria-hidden="true" />
+        </span>
+
+        {day.parts.length > 0 ? (
+          <span className="day-compact-rows">
+            {day.parts.map((part) => {
+              const avgTemp = resolvePartAvgTemp(part);
+              const showGust = toggles.showWindGusts && shouldShowGust(part.windSpeed, part.windGusts, windUnit);
+              const gustLabel = showGust ? formatWindNumber(part.windGusts, windUnit) : null;
+
+              return (
+                <span key={part.key} className="brief-row">
+                  <span className="brief-part-label">{part.label}</span>
+                  <span className="brief-temp-group">
+                    <WeatherIcon code={part.weatherCode} isDay={part.isDay} size={24} />
+                    <b className="tabular">{formatTemp(avgTemp, tempUnit)}</b>
+                    {toggles.showFeelsLike && part.apparentAvg != null && (
+                      <small
+                        className="brief-feels tabular"
+                        aria-label={`Ощущается как ${formatTemp(part.apparentAvg, tempUnit)}`}
+                      >
+                        {formatTemp(part.apparentAvg, tempUnit)}
+                      </small>
+                    )}
+                  </span>
+                  {toggles.showWind && (
+                    <span className="breeze tabular">
+                      <span>{formatWindNumber(part.windSpeed, windUnit)}</span>
+                      {part.windDirection != null && (
+                        <>
+                          <WindArrowIcon direction={part.windDirection} />
+                          <span className="breeze-dir">{windDirectionLabel(part.windDirection)}</span>
+                        </>
+                      )}
+                      {gustLabel && (
+                        <small className="gust-tag" title={`Порывы до ${gustLabel} ${windUnitLabel(windUnit)}`}>
+                          ↑{gustLabel}
+                        </small>
+                      )}
+                    </span>
+                  )}
+                </span>
+              );
+            })}
+          </span>
+        ) : (
+          <span className="brief-row">
+            <span className="brief-part-label">День</span>
+            <span className="brief-temp-group">
+              <WeatherIcon code={day.weatherCode} isDay size={24} />
+              <b className="tabular">
+                {formatTemp(day.nightTemp, tempUnit)}…{formatTemp(day.dayTemp, tempUnit)}
+              </b>
+            </span>
+          </span>
+        )}
+
+        {hasFooter && (
+          <span className="brief-foot tabular">
+            {toggles.showHumidity && day.humidity != null && (
+              <span className="brief-foot-item">
+                <Droplets size={14} aria-hidden="true" />
+                {formatPercent(day.humidity)}
+              </span>
+            )}
+            {toggles.showPressure && day.pressureMsl != null && (
+              <span className="brief-foot-item">
+                <Gauge size={14} aria-hidden="true" />
+                {formatPressure(day.pressureMsl, pressureUnit)}
+              </span>
+            )}
+            {toggles.showWind && (
+              <span className="brief-foot-wind">Ветер, {windUnitLabel(windUnit)}</span>
+            )}
+          </span>
+        )}
+      </button>
+    );
+  }
+
   const moon = toggles.showMoonPhase ? getMoonPhase(day.date) : null;
   const uv = toggles.showUvIndex && day.uvIndexMax != null ? getUvLevel(day.uvIndexMax) : null;
   const aqi = toggles.showAirQuality && day.aqiMax != null ? aqiLabel(day.aqiMax) : null;
@@ -48,17 +218,21 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
     uv != null ||
     aqi != null;
 
+  const desktopTitle = relPrefix
+    ? `${relPrefix}, ${formatDayMonthFull(day.date)}`
+    : formatDayMonthFull(day.date);
+
   return (
     <article
       id={domId}
+      tabIndex={-1}
       className={`card day-detail-card ${highlighted ? 'is-highlighted' : ''}`}
     >
       <div className="day-detail-header">
-        <div>
-          <span className={`day-detail-title ${day.isWeekend ? 'is-weekend' : ''}`}>
-            {day.isToday ? 'Сегодня, ' : ''}
-            {formatDayMonthFull(day.date)}
-          </span>
+        <div className="day-detail-heading-row">
+          <h3 className={`day-detail-title ${day.isWeekend ? 'is-weekend' : ''}`}>
+            {desktopTitle}
+          </h3>
           <span className={`day-detail-weekday ${day.isWeekend ? 'is-weekend' : ''}`}>
             {formatWeekdayFull(day.date)}
           </span>
@@ -72,7 +246,7 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
             <thead>
               <tr>
                 <th>Время</th>
-                <th>t°</th>
+                <th>{tempUnit === 'f' ? '°F' : '°C'}</th>
                 {toggles.showDescription && <th className="col-desc">Погода</th>}
                 {toggles.showFeelsLike && <th>Ощущ.</th>}
                 {toggles.showWind && <th>Ветер, {windUnitLabel(windUnit)}</th>}
@@ -96,12 +270,16 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
                   tempRange = formatTemp(part.tempAvg, tempUnit);
                 }
 
+                const showGust =
+                  toggles.showWindGusts && shouldShowGust(part.windSpeed, part.windGusts, windUnit);
+                const gustLabel = showGust ? formatWindNumber(part.windGusts, windUnit) : null;
+
                 return (
                   <tr key={part.key}>
                     <td className="part-label-cell">{part.label}</td>
                     <td className="part-temp-cell">
                       <div className="part-temp-inner">
-                        <WeatherIcon code={part.weatherCode} isDay={part.isDay} size={24} />
+                        <WeatherIcon code={part.weatherCode} isDay={part.isDay} size={27} />
                         <span>{tempRange}</span>
                       </div>
                     </td>
@@ -111,26 +289,24 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
                     )}
                     {toggles.showWind && (
                       <td className="tabular part-wind-cell">
-                        <div className="part-wind-inner">
+                        <div className="breeze">
                           <span>{formatWindNumber(part.windSpeed, windUnit)}</span>
                           {part.windDirection != null && (
                             <>
-                              <Navigation
-                                size={12}
-                                className="wind-arrow"
-                                style={{ transform: `rotate(${part.windDirection + 135}deg)` }}
-                              />
-                              <span className="muted">{windDirectionLabel(part.windDirection)}</span>
+                              <WindArrowIcon direction={part.windDirection} />
+                              <span className="breeze-dir">
+                                {windDirectionLabel(part.windDirection)}
+                              </span>
                             </>
                           )}
-                          {toggles.showWindGusts &&
-                            part.windGusts != null &&
-                            part.windSpeed != null &&
-                            part.windGusts >= part.windSpeed + 3 && (
-                              <span className="gust-tag" title="Порывы">
-                                ↑{formatWindNumber(part.windGusts, windUnit)}
-                              </span>
-                            )}
+                          {gustLabel && (
+                            <small
+                              className="gust-tag"
+                              title={`Порывы до ${gustLabel} ${windUnitLabel(windUnit)}`}
+                            >
+                              ↑{gustLabel}
+                            </small>
+                          )}
                         </div>
                       </td>
                     )}
@@ -143,11 +319,11 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
                       </td>
                     )}
                     {toggles.showPrecipitation && (
-                      <td className="tabular accent-col">
+                      <td className="tabular part-precip-cell">
                         {part.precipitation != null && part.precipitation >= 0.1
                           ? formatPrecip(part.precipitation)
                           : part.precipitationProbability != null &&
-                              part.precipitationProbability >= 20
+                              Number.isFinite(part.precipitationProbability)
                             ? `${Math.round(part.precipitationProbability)}%`
                             : '—'}
                       </td>
@@ -174,7 +350,7 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
               {uv && day.uvIndexMax != null && (
                 <div className="side-metric-row">
                   <span>УФ-индекс</span>
-                  <strong style={{ color: uv.color }}>
+                  <strong className={`grade grade-${uvGradeIndex(day.uvIndexMax)}`}>
                     {roundUvIndex(day.uvIndexMax)} · {uv.shortLabel}
                   </strong>
                 </div>
@@ -182,22 +358,23 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
               {aqi && day.aqiMax != null && (
                 <div className="side-metric-row">
                   <span>Воздух (AQI)</span>
-                  <strong style={{ color: aqi.color }}>
+                  <strong className={`grade grade-${aqiGradeIndex(day.aqiMax)}`}>
                     {Math.round(day.aqiMax)} · {aqi.label}
                   </strong>
                 </div>
               )}
               {toggles.showWaterTemp && day.waterTemp != null && (
                 <div className="side-metric-row">
-                  <span>t° воды</span>
+                  <span>Температура воды</span>
                   <strong>{formatTemp(day.waterTemp, tempUnit)}</strong>
                 </div>
               )}
               {moon && (
                 <div className="side-metric-row">
                   <span>Луна</span>
-                  <strong>
-                    {moon.emoji} {moon.label}
+                  <strong className="side-moon-val">
+                    <MoonPhaseIcon phase={moon.phase} size={15} />
+                    <span>{moon.label}</span>
                   </strong>
                 </div>
               )}

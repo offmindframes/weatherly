@@ -17,6 +17,7 @@ import { BrandMark } from './components/BrandMark';
 import { CityOnboarding } from './components/CityOnboarding';
 import { CitySearchModal } from './components/CitySearch';
 import { DayHoverPopover } from './components/DayHoverPopover';
+import { MobileDayDetailView } from './components/MobileDayDetailView';
 import { WeatherMap } from './components/WeatherMap';
 import {
   CACHE_TTL,
@@ -52,6 +53,7 @@ import {
 } from './types/weather';
 import { buildUnifiedDays } from './utils/forecastTransforms';
 import { formatTemp } from './utils/format';
+import { useIsMobile } from './utils/useIsMobile';
 import { HomeView } from './views/HomeView';
 import { SettingsView } from './views/SettingsView';
 import { ThirtyDayView } from './views/ThirtyDayView';
@@ -62,12 +64,22 @@ interface CityBound<T> {
   data: T;
 }
 
+interface MobileDayDetailState {
+  cityKey: string;
+  date: string;
+  originDate: string;
+  savedScrollTop: number;
+}
+
 export function App() {
+  const isMobile = useIsMobile(720);
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [favorites, setFavorites] = useState<City[]>(() => loadFavorites());
   const [activeCity, setActiveCity] = useState<City | null>(() => loadSavedActiveCity(favorites));
   const [view, setView] = useState<ViewId>('home');
   const [focusedDay, setFocusedDay] = useState<{ date: string; seq: number } | null>(null);
+  const [returnHighlightDate, setReturnHighlightDate] = useState<string | null>(null);
+  const [mobileDayDetail, setMobileDayDetail] = useState<MobileDayDetailState | null>(null);
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [geoLoading, setGeoLoading] = useState(false);
@@ -84,8 +96,8 @@ export function App() {
   const [archiveErrorEntry, setArchiveErrorEntry] = useState<CityBound<string> | null>(null);
 
   const [hovered, setHovered] = useState<{ date: string; rect: DOMRect } | null>(null);
-  const [headerScrolled, setHeaderScrolled] = useState(false);
   const contentScrollRef = useRef<HTMLDivElement>(null);
+  const topBarRef = useRef<HTMLElement>(null);
 
   const forecastCtrlRef = useRef<AbortController | null>(null);
   const forecastReqIdRef = useRef(0);
@@ -95,6 +107,15 @@ export function App() {
   const marineReqIdRef = useRef(0);
   const geoReqIdRef = useRef(0);
   const noticeTimerRef = useRef<number | null>(null);
+  const mobileDayDetailRef = useRef<MobileDayDetailState | null>(null);
+  const searchOpenRef = useRef(false);
+  const skipNextPopRef = useRef(0);
+  const pendingRestoreScrollRef = useRef<{ scrollTop: number; originDate: string } | null>(null);
+
+  const returnHighlightTimerRef = useRef<number | null>(null);
+
+  mobileDayDetailRef.current = mobileDayDetail;
+  searchOpenRef.current = searchOpen;
 
   const activeCityKey = activeCity ? coordKey(activeCity.latitude, activeCity.longitude) : '';
 
@@ -124,6 +145,9 @@ export function App() {
       if (noticeTimerRef.current != null) {
         window.clearTimeout(noticeTimerRef.current);
       }
+      if (returnHighlightTimerRef.current != null) {
+        window.clearTimeout(returnHighlightTimerRef.current);
+      }
     };
   }, []);
 
@@ -132,6 +156,16 @@ export function App() {
     geoReqIdRef.current += 1;
     setGeoLoading(false);
   }, [settings.toggles.enableGeolocation, activeCity?.id, activeCity?.latitude, activeCity?.longitude]);
+
+  const syncHeaderFill = useCallback(
+    (scrollTop: number) => {
+      const el = topBarRef.current;
+      if (!el) return;
+      const fill = view === 'map' ? 0 : Math.max(0, Math.min(1, scrollTop / 16));
+      el.style.setProperty('--header-fill', fill.toFixed(3));
+    },
+    [view]
+  );
 
   // Reset scroll position and stale day focus when switching top-level views (M16)
   useEffect(() => {
@@ -142,8 +176,8 @@ export function App() {
     if (contentScrollRef.current) {
       contentScrollRef.current.scrollTop = 0;
     }
-    setHeaderScrolled(false);
-  }, [view]);
+    syncHeaderFill(0);
+  }, [view, syncHeaderFill]);
 
   // Dismiss hover popover on any scroll, resize, or Escape (M17)
   useEffect(() => {
@@ -454,13 +488,224 @@ export function App() {
     return allDays.find((d) => d.date === hovered.date) ?? null;
   }, [hovered, allDays]);
 
-  const handleSelectCity = useCallback((city: City) => {
-    geoReqIdRef.current += 1;
-    setGeoLoading(false);
-    setActiveCity(city);
-    setHovered(null);
-    setFocusedDay(null);
+  const openSearchModal = useCallback(() => {
+    if (searchOpenRef.current) return;
+    setSearchOpen(true);
+    try {
+      window.history.pushState(
+        { weatherlyOverlay: 'search', underDayDetail: Boolean(mobileDayDetailRef.current) },
+        ''
+      );
+    } catch {
+      // ignore restricted history environments
+    }
   }, []);
+
+  const closeSearchModal = useCallback((options?: { fromPopState?: boolean }) => {
+    if (!searchOpenRef.current) return;
+    setSearchOpen(false);
+    if (!options?.fromPopState && window.history.state?.weatherlyOverlay === 'search') {
+      skipNextPopRef.current += 1;
+      window.history.back();
+    }
+  }, []);
+
+  const closeMobileDayDetails = useCallback(
+    (options?: { restoreScroll?: boolean; fromPopState?: boolean }) => {
+      const detail = mobileDayDetailRef.current;
+      if (!detail) return;
+      setMobileDayDetail(null);
+
+      if (options?.restoreScroll) {
+        pendingRestoreScrollRef.current = {
+          scrollTop: detail.savedScrollTop,
+          originDate: detail.originDate,
+        };
+      } else {
+        pendingRestoreScrollRef.current = null;
+      }
+
+      if (!options?.fromPopState && window.history.state?.weatherlyOverlay === 'day-detail') {
+        if (options?.restoreScroll) {
+          skipNextPopRef.current += 1;
+          window.history.back();
+        } else {
+          try {
+            window.history.replaceState(null, '');
+          } catch {
+            // ignore
+          }
+        }
+      }
+    },
+    []
+  );
+
+  const openMobileDayDetails = useCallback(
+    (date: string) => {
+      if (!isMobile || !activeCityKey) return;
+      setHovered(null);
+      setFocusedDay(null);
+      setReturnHighlightDate(null);
+      const savedScrollTop = contentScrollRef.current?.scrollTop ?? 0;
+      const alreadyOpen = Boolean(mobileDayDetailRef.current);
+      setMobileDayDetail({
+        cityKey: activeCityKey,
+        date,
+        originDate: alreadyOpen ? mobileDayDetailRef.current!.originDate : date,
+        savedScrollTop: alreadyOpen ? mobileDayDetailRef.current!.savedScrollTop : savedScrollTop,
+      });
+      try {
+        const state = { weatherlyOverlay: 'day-detail', cityKey: activeCityKey, date };
+        if (alreadyOpen) {
+          window.history.replaceState(state, '');
+        } else {
+          window.history.pushState(state, '');
+        }
+      } catch {
+        // ignore restricted history environments
+      }
+      if (contentScrollRef.current) {
+        contentScrollRef.current.scrollTop = 0;
+      }
+      syncHeaderFill(0);
+    },
+    [isMobile, activeCityKey, syncHeaderFill]
+  );
+
+  const selectMobileDayDate = useCallback(
+    (nextDate: string) => {
+      setMobileDayDetail((prev) => {
+        if (!prev) return prev;
+        return { ...prev, date: nextDate };
+      });
+      try {
+        window.history.replaceState(
+          { weatherlyOverlay: 'day-detail', cityKey: activeCityKey, date: nextDate },
+          ''
+        );
+      } catch {
+        // ignore
+      }
+      if (contentScrollRef.current) {
+        contentScrollRef.current.scrollTop = 0;
+      }
+      syncHeaderFill(0);
+    },
+    [activeCityKey, syncHeaderFill]
+  );
+
+  // Close mobile day detail automatically on viewport resize to desktop, tab change, or city change
+  useEffect(() => {
+    if (!mobileDayDetail) return;
+    const staleCity = mobileDayDetail.cityKey !== activeCityKey;
+    const missingDate =
+      !staleCity &&
+      upcomingDays.length > 0 &&
+      !upcomingDays.some((d) => d.date === mobileDayDetail.date);
+    if (!isMobile || view !== 'home' || staleCity || missingDate) {
+      closeMobileDayDetails({ restoreScroll: false });
+    }
+  }, [isMobile, view, activeCityKey, upcomingDays, mobileDayDetail, closeMobileDayDetails]);
+
+  // System Back (popstate) and Escape handling: one action closes one top layer
+  useEffect(() => {
+    const onPopState = () => {
+      if (skipNextPopRef.current > 0) {
+        skipNextPopRef.current -= 1;
+        if (
+          !searchOpenRef.current &&
+          !mobileDayDetailRef.current &&
+          window.history.state?.weatherlyOverlay
+        ) {
+          try {
+            window.history.replaceState(null, '');
+          } catch {
+            // ignore
+          }
+        }
+        return;
+      }
+      if (searchOpenRef.current) {
+        setSearchOpen(false);
+        return;
+      }
+      if (mobileDayDetailRef.current) {
+        closeMobileDayDetails({ restoreScroll: true, fromPopState: true });
+        return;
+      }
+      if (window.history.state?.weatherlyOverlay) {
+        try {
+          window.history.replaceState(null, '');
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (searchOpenRef.current) return; // Handled by CitySearchModal -> closeSearchModal
+      if (mobileDayDetailRef.current) {
+        e.preventDefault();
+        closeMobileDayDetails({ restoreScroll: true });
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('popstate', onPopState);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [closeMobileDayDetails]);
+
+  const activeMobileDay = useMemo(() => {
+    if (!isMobile || view !== 'home' || !mobileDayDetail) return null;
+    if (mobileDayDetail.cityKey !== activeCityKey) return null;
+    return upcomingDays.find((d) => d.date === mobileDayDetail.date) ?? null;
+  }, [isMobile, view, mobileDayDetail, activeCityKey, upcomingDays]);
+
+  // Restore exact HomeView scroll position & highlight origin card after closing MobileDayDetailView
+  useEffect(() => {
+    if (activeMobileDay || view !== 'home') return;
+    const pending = pendingRestoreScrollRef.current;
+    if (!pending) return;
+    pendingRestoreScrollRef.current = null;
+
+    const rafId = window.requestAnimationFrame(() => {
+      if (contentScrollRef.current) {
+        contentScrollRef.current.scrollTop = pending.scrollTop;
+        syncHeaderFill(pending.scrollTop);
+      }
+      const card = document.getElementById(`day-card-${pending.originDate}`);
+      card?.focus({ preventScroll: true });
+    });
+
+    setReturnHighlightDate(pending.originDate);
+    if (returnHighlightTimerRef.current != null) {
+      window.clearTimeout(returnHighlightTimerRef.current);
+    }
+    returnHighlightTimerRef.current = window.setTimeout(() => {
+      setReturnHighlightDate(null);
+      returnHighlightTimerRef.current = null;
+    }, 1800);
+
+    return () => window.cancelAnimationFrame(rafId);
+  }, [activeMobileDay, view, syncHeaderFill]);
+
+  const handleSelectCity = useCallback(
+    (city: City) => {
+      geoReqIdRef.current += 1;
+      setGeoLoading(false);
+      closeMobileDayDetails({ restoreScroll: false });
+      setActiveCity(city);
+      setHovered(null);
+      setFocusedDay(null);
+      setReturnHighlightDate(null);
+    },
+    [closeMobileDayDetails]
+  );
 
   const handleCompleteOnboarding = useCallback((city: City) => {
     setFavorites((prev) => {
@@ -505,6 +750,7 @@ export function App() {
       (pos) => {
         if (reqId !== geoReqIdRef.current) return;
         setGeoLoading(false);
+        closeMobileDayDetails({ restoreScroll: false });
         setActiveCity({
           id: `geo-${pos.coords.latitude.toFixed(4)}-${pos.coords.longitude.toFixed(4)}`,
           name: 'Моё место',
@@ -513,6 +759,7 @@ export function App() {
         });
         setHovered(null);
         setFocusedDay(null);
+        setReturnHighlightDate(null);
       },
       () => {
         if (reqId !== geoReqIdRef.current) return;
@@ -521,7 +768,7 @@ export function App() {
       },
       { timeout: 8000 }
     );
-  }, [settings.toggles.enableGeolocation, showNotice]);
+  }, [settings.toggles.enableGeolocation, showNotice, closeMobileDayDetails]);
 
   // Jump to day card on Home when day cards feed is enabled
   const handleSelectDayToDetail = useCallback(
@@ -552,6 +799,10 @@ export function App() {
   const handleGoHomeTop = useCallback(() => {
     setHovered(null);
     setFocusedDay(null);
+    setReturnHighlightDate(null);
+    if (mobileDayDetailRef.current) {
+      closeMobileDayDetails({ restoreScroll: false });
+    }
     if (view !== 'home') {
       setView('home');
     } else if (contentScrollRef.current) {
@@ -564,7 +815,7 @@ export function App() {
         behavior: reduced ? 'auto' : 'smooth',
       });
     }
-  }, [view, settings.toggles.weatherAnimations]);
+  }, [view, settings.toggles.weatherAnimations, closeMobileDayDetails]);
 
   // Primary navigation tabs (Settings lives in the top header, NOT in sidebar or bottom nav)
   const navItems: Array<{ id: ViewId; label: string; icon: React.ReactNode; visible: boolean }> = [
@@ -622,7 +873,7 @@ export function App() {
   return (
     <div
       className={`app-shell ${!settings.toggles.weatherAnimations ? 'is-still' : ''}`}
-      data-page={view}
+      data-page={activeMobileDay ? 'details' : view}
     >
       {/* Desktop Sidebar */}
       <aside className="sidebar" aria-label="Навигация">
@@ -676,7 +927,7 @@ export function App() {
           <button
             type="button"
             className="sidebar-add-btn"
-            onClick={() => setSearchOpen(true)}
+            onClick={openSearchModal}
           >
             <Plus size={18} />
             <span>Добавить</span>
@@ -690,11 +941,10 @@ export function App() {
           ref={contentScrollRef}
           className={`content-scroll ${view === 'map' ? 'is-map-scroll' : ''}`}
           onScroll={(e) => {
-            const scrolled = e.currentTarget.scrollTop > 8;
-            setHeaderScrolled((prev) => (prev === scrolled ? prev : scrolled));
+            syncHeaderFill(e.currentTarget.scrollTop);
           }}
         >
-          <header className={`top-bar ${headerScrolled && view !== 'map' ? 'is-scrolled' : ''}`}>
+          <header ref={topBarRef} className="top-bar">
             <div className="top-bar-inner">
               <button
                 type="button"
@@ -705,7 +955,7 @@ export function App() {
                 <span className="brand">
                   <BrandMark theme={settings.theme} size={33} className="brand-icon" />
                   <span className="mini-brand-text">
-                    {view === 'home' ? 'Weatherly' : activeCity.name}
+                    {view === 'home' && !activeMobileDay ? 'Weatherly' : activeCity.name}
                   </span>
                 </span>
               </button>
@@ -713,7 +963,7 @@ export function App() {
               <button
                 type="button"
                 className="header-btn header-find-btn"
-                onClick={() => setSearchOpen(true)}
+                onClick={openSearchModal}
                 aria-label={`Поиск города · ${activeCity.name}`}
                 title={`Поиск города · ${activeCity.name}`}
               >
@@ -869,22 +1119,36 @@ export function App() {
                 </div>
               </div>
             ) : view === 'home' ? (
-              <HomeView
-                city={activeCity}
-                forecast={forecast}
-                airQuality={airQuality}
-                marine={marine}
-                upcomingDays={upcomingDays}
-                today={today}
-                settings={settings}
-                focusedDate={focusedDay?.date ?? null}
-                focusSeq={focusedDay?.seq ?? 0}
-                onClearFocus={handleClearFocus}
-                onOpenMap={() => setView('map')}
-                onNavigate={setView}
-                onSelectDay={handleSelectDayToDetail}
-                onHoverDay={handleHoverDay}
-              />
+              activeMobileDay ? (
+                <MobileDayDetailView
+                  days={upcomingDays.slice(0, 16)}
+                  activeDate={activeMobileDay.date}
+                  todayIso={todayIso}
+                  nowTimeIso={forecast.current.time}
+                  settings={settings}
+                  onSelectDate={selectMobileDayDate}
+                />
+              ) : (
+                <HomeView
+                  city={activeCity}
+                  forecast={forecast}
+                  airQuality={airQuality}
+                  marine={marine}
+                  upcomingDays={upcomingDays}
+                  today={today}
+                  settings={settings}
+                  isMobile={isMobile}
+                  focusedDate={focusedDay?.date ?? null}
+                  returnHighlightDate={returnHighlightDate}
+                  focusSeq={focusedDay?.seq ?? 0}
+                  onClearFocus={handleClearFocus}
+                  onOpenMap={() => setView('map')}
+                  onNavigate={setView}
+                  onSelectDay={handleSelectDayToDetail}
+                  onOpenMobileDayDetails={openMobileDayDetails}
+                  onHoverDay={handleHoverDay}
+                />
+              )
             ) : view === 'thirty-day' ? (
               <ThirtyDayView
                 allDays={allDays}
@@ -912,6 +1176,9 @@ export function App() {
             aria-current={view === item.id ? 'page' : undefined}
             onClick={() => {
               setHovered(null);
+              if (item.id === 'home' && mobileDayDetailRef.current) {
+                closeMobileDayDetails({ restoreScroll: false });
+              }
               setView(item.id);
             }}
           >
@@ -930,7 +1197,7 @@ export function App() {
         tempUnit={settings.tempUnit}
         enableGeolocation={settings.toggles.enableGeolocation}
         geoLoading={geoLoading}
-        onClose={() => setSearchOpen(false)}
+        onClose={() => closeSearchModal()}
         onSelectCity={handleSelectCity}
         onToggleFavorite={handleToggleFavorite}
         onGeolocate={handleGeolocate}

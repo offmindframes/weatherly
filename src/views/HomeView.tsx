@@ -4,15 +4,16 @@ import {
   ChevronRight,
   Droplets,
   Gauge,
-  Navigation,
+  Leaf,
   Sun,
   Sunrise,
   Waves,
   Wind,
 } from 'lucide-react';
-import { DayPartCard } from '../components/DayPartCard';
+import { DayPartCard, WindArrowIcon, aqiGradeIndex } from '../components/DayPartCard';
 import { HeroSky } from '../components/HeroSky';
 import { MiniMapCard } from '../components/MiniMapCard';
+import { MoonPhaseIcon } from '../components/MoonPhaseIcon';
 import { TenDayChart } from '../components/TenDayChart';
 import { WeatherIcon } from '../components/WeatherIcon';
 import {
@@ -30,6 +31,7 @@ import {
   aqiLabel,
   formatCurrentPrecipLabel,
   formatDayMonthFull,
+  formatDaylightSubLabel,
   formatDuration,
   formatHourFromIso,
   formatPercent,
@@ -50,12 +52,15 @@ interface HomeViewProps {
   upcomingDays: UnifiedDay[];
   today: UnifiedDay | undefined;
   settings: AppSettings;
+  isMobile: boolean;
   focusedDate: string | null;
+  returnHighlightDate?: string | null;
   focusSeq: number;
   onClearFocus: () => void;
   onOpenMap: () => void;
   onNavigate: (view: ViewId) => void;
   onSelectDay: (date: string) => void;
+  onOpenMobileDayDetails: (date: string) => void;
   onHoverDay: (day: UnifiedDay | null, rect: DOMRect | null) => void;
 }
 
@@ -192,19 +197,25 @@ export const HomeView: React.FC<HomeViewProps> = ({
   upcomingDays,
   today,
   settings,
+  isMobile,
   focusedDate,
+  returnHighlightDate = null,
   focusSeq,
   onClearFocus,
   onOpenMap,
   onNavigate,
   onSelectDay,
+  onOpenMobileDayDetails,
   onHoverDay,
 }) => {
   const { toggles, tempUnit, windUnit, pressureUnit, miniMapPosition } = settings;
   const cur = forecast.current;
   const todayIso = cur.time.slice(0, 10);
   const wmo = describeWmo(cur.weatherCode);
-  const tenDays = upcomingDays.slice(0, 10);
+
+  // Split 10-day temperature chart from 16-day forecast cards feed
+  const chartDays = useMemo(() => upcomingDays.slice(0, 10), [upcomingDays]);
+  const cardDays = useMemo(() => upcomingDays.slice(0, 16), [upcomingDays]);
   const hourlyScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -215,9 +226,28 @@ export const HomeView: React.FC<HomeViewProps> = ({
         !toggles.weatherAnimations ||
         (typeof window.matchMedia === 'function' &&
           window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-      el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+
+      const scrollContainer = el.closest('.content-scroll') as HTMLElement | null;
+      const topBar = scrollContainer?.querySelector('.top-bar') as HTMLElement | null;
+
+      if (scrollContainer) {
+        const containerRect = scrollContainer.getBoundingClientRect();
+        const elRect = el.getBoundingClientRect();
+        const headerOffset = topBar ? topBar.getBoundingClientRect().height : 78;
+        const targetTop = Math.max(
+          0,
+          scrollContainer.scrollTop + (elRect.top - containerRect.top) - headerOffset - 10
+        );
+        scrollContainer.scrollTo({
+          top: targetTop,
+          behavior: reduced ? 'auto' : 'smooth',
+        });
+      } else {
+        el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' });
+      }
+      el.focus({ preventScroll: true });
     }
-    const timer = window.setTimeout(onClearFocus, 1800);
+    const timer = window.setTimeout(onClearFocus, 2200);
     return () => {
       window.clearTimeout(timer);
     };
@@ -260,75 +290,21 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const hideUvCard =
     toggles.hideUvOnHomeWhenLow && uvForLowCheck != null && roundUvIndex(uvForLowCheck) <= 2;
 
+  // Semantic metric cards: color tone is bound to metric key (never shifts when sibling toggles off)
   const wellnessCards: Array<{ key: string; node: React.ReactNode }> = [];
-
-  if (toggles.showUvIndex && !hideUvCard) {
-    const level = uvKnownValue != null ? getUvLevel(uvKnownValue) : null;
-    wellnessCards.push({
-      key: 'uv',
-      node: (
-        <button
-          type="button"
-          className={`wellness-card ${toggles.tabUv ? 'is-clickable' : ''}`}
-          onClick={() => toggles.tabUv && onNavigate('uv')}
-        >
-          <div className="wellness-label">
-            <Sun size={15} style={{ color: level?.color ?? 'var(--text-muted)' }} />
-            <span>УФ-индекс</span>
-          </div>
-          <div className="wellness-value" style={level ? { color: level.color } : undefined}>
-            {cur.uvIndex != null ? roundUvIndex(cur.uvIndex) : '—'}{' '}
-            {todayUvMax != null && (
-              <span className="wellness-sub">· макс. {roundUvIndex(todayUvMax)}</span>
-            )}
-          </div>
-          <div className="wellness-foot">{level ? level.label : 'Нет данных'}</div>
-        </button>
-      ),
-    });
-  }
-
-  if (toggles.showAirQuality && airQuality?.currentAqi != null) {
-    const info = aqiLabel(airQuality.currentAqi);
-    wellnessCards.push({
-      key: 'aqi',
-      node: (
-        <div className="wellness-card">
-          <div className="wellness-label">
-            <span className="dot" style={{ background: info.color }} />
-            <span>Качество воздуха</span>
-          </div>
-          <div className="wellness-value" style={{ color: info.color }}>
-            {Math.round(airQuality.currentAqi)}{' '}
-            <span className="wellness-sub">AQI</span>
-          </div>
-          <div className="wellness-foot">
-            {info.label}
-            {airQuality.pm25 != null ? ` · PM2.5 ${Math.round(airQuality.pm25)}` : ''}
-          </div>
-        </div>
-      ),
-    });
-  }
 
   if (toggles.showWind) {
     wellnessCards.push({
       key: 'wind',
       node: (
-        <div className="wellness-card">
+        <article className="wellness-card metric-tone-lavender">
           <div className="wellness-label">
-            <Wind size={15} />
+            <Wind size={17} aria-hidden="true" />
             <span>Ветер</span>
           </div>
-          <div className="wellness-value">
-            {formatWind(cur.windSpeed, windUnit)}{' '}
-            {cur.windDirection != null && (
-              <Navigation
-                size={14}
-                className="wind-arrow"
-                style={{ transform: `rotate(${cur.windDirection + 135}deg)` }}
-              />
-            )}
+          <div className="wellness-value tabular">
+            <span>{formatWind(cur.windSpeed, windUnit)}</span>
+            {cur.windDirection != null && <WindArrowIcon direction={cur.windDirection} />}
           </div>
           <div className="wellness-foot">
             {cur.windDirection != null ? windDirectionLabel(cur.windDirection) : 'Направление —'}
@@ -336,10 +312,28 @@ export const HomeView: React.FC<HomeViewProps> = ({
             cur.windGusts != null &&
             cur.windSpeed != null &&
             cur.windGusts > cur.windSpeed
-              ? ` · порывы ${formatWind(cur.windGusts, windUnit)}`
+              ? ` · до ${formatWind(cur.windGusts, windUnit)}`
               : ''}
           </div>
-        </div>
+        </article>
+      ),
+    });
+  }
+
+  if (toggles.showHumidity) {
+    wellnessCards.push({
+      key: 'humidity',
+      node: (
+        <article className="wellness-card metric-tone-surface">
+          <div className="wellness-label">
+            <Droplets size={17} aria-hidden="true" />
+            <span>Влажность</span>
+          </div>
+          <div className="wellness-value tabular">{formatPercent(cur.humidity)}</div>
+          <div className="wellness-foot">
+            {cur.cloudCover != null ? `Облачность ${formatPercent(cur.cloudCover)}` : 'Облачность —'}
+          </div>
+        </article>
       ),
     });
   }
@@ -348,12 +342,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
     wellnessCards.push({
       key: 'pressure',
       node: (
-        <div className="wellness-card">
+        <article className="wellness-card metric-tone-lavender">
           <div className="wellness-label">
-            <Gauge size={15} />
+            <Gauge size={17} aria-hidden="true" />
             <span>Давление</span>
           </div>
-          <div className="wellness-value">{formatPressure(cur.pressureMsl, pressureUnit)}</div>
+          <div className="wellness-value tabular">
+            {formatPressure(cur.pressureMsl, pressureUnit)}
+          </div>
           <div className="wellness-foot">
             {cur.pressureMsl == null
               ? 'Нет данных'
@@ -363,25 +359,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   ? 'Повышенное'
                   : 'В норме'}
           </div>
-        </div>
-      ),
-    });
-  }
-
-  if (toggles.showHumidity) {
-    wellnessCards.push({
-      key: 'humidity',
-      node: (
-        <div className="wellness-card">
-          <div className="wellness-label">
-            <Droplets size={15} className="accent-blue" />
-            <span>Влажность</span>
-          </div>
-          <div className="wellness-value">{formatPercent(cur.humidity)}</div>
-          <div className="wellness-foot">
-            {cur.cloudCover != null ? `Облачность ${formatPercent(cur.cloudCover)}` : 'Облачность —'}
-          </div>
-        </div>
+        </article>
       ),
     });
   }
@@ -390,16 +368,80 @@ export const HomeView: React.FC<HomeViewProps> = ({
     wellnessCards.push({
       key: 'daylight',
       node: (
-        <div className="wellness-card">
+        <article className="wellness-card metric-tone-apricot">
           <div className="wellness-label">
-            <Sunrise size={15} style={{ color: '#f5b82e' }} />
+            <Sunrise size={17} aria-hidden="true" />
             <span>Световой день</span>
           </div>
-          <div className="wellness-value">{formatDuration(today.daylightDuration)}</div>
-          <div className="wellness-foot">
-            {formatHourFromIso(today.sunrise)} — {formatHourFromIso(today.sunset)}
+          <div className="wellness-value tabular">{formatDuration(today.daylightDuration)}</div>
+          <div className="wellness-foot tabular">
+            {formatDaylightSubLabel(today.sunrise, today.sunset, today.daylightDuration)}
           </div>
+        </article>
+      ),
+    });
+  }
+
+  if (toggles.showUvIndex && !hideUvCard) {
+    const level = uvKnownValue != null ? getUvLevel(uvKnownValue) : null;
+    const uvInteractive = toggles.tabUv;
+    const content = (
+      <>
+        <div className="wellness-label">
+          <Sun size={17} aria-hidden="true" />
+          <span>УФ-индекс</span>
         </div>
+        <div className="wellness-value tabular">
+          <span>{cur.uvIndex != null ? roundUvIndex(cur.uvIndex) : '—'}</span>
+          {todayUvMax != null && (
+            <span className="wellness-sub">· макс. {roundUvIndex(todayUvMax)}</span>
+          )}
+        </div>
+        <div className="wellness-foot">{level ? level.label : 'Нет данных'}</div>
+        {uvInteractive && (
+          <span className="wellness-chevron" aria-hidden="true">
+            <ChevronRight size={17} />
+          </span>
+        )}
+      </>
+    );
+
+    wellnessCards.push({
+      key: 'uv',
+      node: uvInteractive ? (
+        <button
+          type="button"
+          className="wellness-card metric-tone-mint is-clickable"
+          onClick={() => onNavigate('uv')}
+        >
+          {content}
+        </button>
+      ) : (
+        <article className="wellness-card metric-tone-mint">{content}</article>
+      ),
+    });
+  }
+
+  if (toggles.showAirQuality && airQuality?.currentAqi != null) {
+    const info = aqiLabel(airQuality.currentAqi);
+    const grade = aqiGradeIndex(airQuality.currentAqi);
+    wellnessCards.push({
+      key: 'aqi',
+      node: (
+        <article className="wellness-card metric-tone-surface">
+          <div className="wellness-label">
+            <Leaf size={17} aria-hidden="true" />
+            <span>Воздух</span>
+          </div>
+          <div className="wellness-value tabular">
+            <span className={`grade grade-${grade}`}>{Math.round(airQuality.currentAqi)}</span>
+            <span className="wellness-sub">AQI</span>
+          </div>
+          <div className="wellness-foot">
+            {info.label}
+            {airQuality.pm25 != null ? ` · PM2.5 ${Math.round(airQuality.pm25)}` : ''}
+          </div>
+        </article>
       ),
     });
   }
@@ -408,14 +450,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
     wellnessCards.push({
       key: 'water',
       node: (
-        <div className="wellness-card">
+        <article className="wellness-card metric-tone-lavender">
           <div className="wellness-label">
-            <Waves size={15} className="accent-blue" />
-            <span>Температура воды</span>
+            <Waves size={17} aria-hidden="true" />
+            <span>Вода</span>
           </div>
-          <div className="wellness-value">{formatTemp(marine.currentWaterTemp, tempUnit)}</div>
+          <div className="wellness-value tabular">
+            {formatTemp(marine.currentWaterTemp, tempUnit)}
+          </div>
           <div className="wellness-foot">Поверхность водоёма</div>
-        </div>
+        </article>
       ),
     });
   }
@@ -425,14 +469,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
     wellnessCards.push({
       key: 'moon',
       node: (
-        <div className="wellness-card">
+        <article className="wellness-card metric-tone-peach">
           <div className="wellness-label">
-            <span>{moon.emoji}</span>
+            <MoonPhaseIcon phase={moon.phase} size={17} />
             <span>Фаза луны</span>
           </div>
-          <div className="wellness-value">{moon.illumination}%</div>
+          <div className="wellness-value tabular">{moon.illumination}%</div>
           <div className="wellness-foot">{moon.label}</div>
-        </div>
+        </article>
       ),
     });
   }
@@ -556,7 +600,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {/* Mini-Map below hourly (default position) */}
       {!miniMapAboveHourly && miniMapNode}
 
-      {/* Погода и самочувствие — Stage 2 will restyle cards in detail */}
+      {/* Погода и самочувствие */}
       {toggles.homeWellness && wellnessCards.length > 0 && (
         <section className="section-block">
           <div className="section-header">
@@ -576,37 +620,39 @@ export const HomeView: React.FC<HomeViewProps> = ({
       )}
 
       {/* 10-day spline chart preview */}
-      {toggles.homeTenDayChart && tenDays.length > 0 && (
-        <section className="card section-card">
-          <div className="section-header">
-            <div>
-              <h2>Прогноз на 10 дней</h2>
-              {toggles.homeDayCards && (
-                <p className="section-sub">Нажми на день на графике, чтобы перейти к его карточке</p>
-              )}
+      {toggles.homeTenDayChart && chartDays.length > 0 && (
+        <section className="card section-card ten-day-card">
+          <div className="section-header ten-day-header">
+            <h2>На 10 дней</h2>
+            <div className="ten-day-legend" aria-hidden="true">
+              <span className="ten-day-legend-item is-day">День</span>
+              <span className="ten-day-legend-item is-night">Ночь</span>
             </div>
           </div>
           <TenDayChart
-            days={tenDays}
+            days={chartDays}
             settings={settings}
-            compact
+            selectedDate={focusedDate}
             onSelectDay={onSelectDay}
             onHoverDay={onHoverDay}
           />
         </section>
       )}
 
-      {/* 10-day detailed cards feed */}
-      {toggles.homeDayCards && tenDays.length > 0 && (
+      {/* 16-day detailed cards feed (compact tappable cards on mobile, full tables on desktop) */}
+      {toggles.homeDayCards && cardDays.length > 0 && (
         <div className="day-cards-list">
-          {tenDays.map((day) => (
+          {cardDays.map((day) => (
             <DayPartCard
               key={day.date}
               domId={`day-card-${day.date}`}
               day={day}
+              todayIso={todayIso}
               settings={settings}
               nowTimeIso={cur.time}
-              highlighted={focusedDate === day.date}
+              highlighted={focusedDate === day.date || returnHighlightDate === day.date}
+              isMobile={isMobile}
+              onOpenDetails={onOpenMobileDayDetails}
             />
           ))}
         </div>

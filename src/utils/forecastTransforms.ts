@@ -124,6 +124,7 @@ function buildDayParts(hours: HourlyPoint[]): DayPartSummary[] {
         pressureMsl: null,
         precipitation: null,
         precipitationProbability: null,
+        uvIndexMax: null,
       };
     }
 
@@ -145,6 +146,7 @@ function buildDayParts(hours: HourlyPoint[]): DayPartSummary[] {
       pressureMsl: avgOrNull(slice.map((h) => h.pressureMsl)),
       precipitation: sumOrNull(slice.map((h) => h.precipitation)),
       precipitationProbability: maxOrNull(slice.map((h) => h.precipitationProbability)),
+      uvIndexMax: maxOrNull(slice.map((h) => h.uvIndex)),
     };
   });
 }
