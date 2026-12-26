@@ -59,6 +59,7 @@ import { formatRequestErrorRu } from './utils/errors';
 import { formatTemp } from './utils/format';
 import { triggerTapPulse } from './utils/tapPulse';
 import { useIsMobile } from './utils/useIsMobile';
+import { usePullToRefresh } from './utils/usePullToRefresh';
 import { fmt, setActiveLanguage, t } from './i18n';
 import { HomeView } from './views/HomeView';
 import { SettingsView } from './views/SettingsView';
@@ -980,6 +981,13 @@ export function App() {
     if (needsMarine) void runMarineFetch(true);
   }, [runForecastFetch, runAirQualityFetch, runMarineFetch, needsAirQuality, needsMarine]);
 
+  const pullToRefresh = usePullToRefresh({
+    containerRef: contentScrollRef,
+    enabled: Boolean(activeCity) && view !== 'map' && !searchOpen,
+    isRefreshing: forecastLoading,
+    onRefresh: handleRefresh,
+  });
+
   const pulseHeaderButton = useCallback((el: HTMLButtonElement, blurAfter: boolean) => {
     triggerTapPulse(el, blurAfter);
   }, []);
@@ -1128,6 +1136,43 @@ export function App() {
 
       {/* Main Content Area */}
       <main className={`main-area ${view === 'map' ? 'is-map-view' : ''}`}>
+        {view !== 'map' && (
+          <div
+            className={`ptr-indicator ${pullToRefresh.isPulling ? 'is-pulling' : ''} ${
+              pullToRefresh.isReady ? 'is-ready' : ''
+            } ${pullToRefresh.isHolding ? 'is-refreshing' : ''}`}
+            style={{
+              opacity: pullToRefresh.isHolding
+                ? 1
+                : Math.min(1, pullToRefresh.progress * 1.25),
+              transform: `translate3d(-50%, ${
+                pullToRefresh.pullDistance > 0 || pullToRefresh.isHolding
+                  ? pullToRefresh.pullDistance - 24
+                  : -56
+              }px, 0) scale(${
+                pullToRefresh.isHolding
+                  ? 1
+                  : pullToRefresh.isReady
+                    ? 1.06
+                    : 0.72 + pullToRefresh.progress * 0.28
+              })`,
+            }}
+            aria-hidden="true"
+          >
+            <div className="ptr-pill">
+              <RefreshCw
+                size={18}
+                className={pullToRefresh.isHolding ? 'is-spinning' : ''}
+                style={
+                  pullToRefresh.isHolding
+                    ? undefined
+                    : { transform: `rotate(${Math.round(pullToRefresh.progress * 270)}deg)` }
+                }
+              />
+            </div>
+          </div>
+        )}
+
         <div
           ref={contentScrollRef}
           className={`content-scroll ${view === 'map' ? 'is-map-scroll' : ''}`}
@@ -1264,7 +1309,16 @@ export function App() {
             </div>
           </header>
 
-          <div className={`content-body ${view === 'map' ? 'is-map-body' : ''}`}>
+          <div
+            className={`content-body ${view === 'map' ? 'is-map-body' : ''} ${
+              pullToRefresh.isPulling ? 'is-ptr-pulling' : ''
+            }`}
+            style={
+              view !== 'map' && pullToRefresh.pullDistance > 0
+                ? { transform: `translate3d(0, ${Math.round(pullToRefresh.pullDistance * 0.42)}px, 0)` }
+                : undefined
+            }
+          >
             {storageWarning && view !== 'map' && (
               <div className="view-stack" style={{ marginBottom: '12px' }}>
                 <div className="info-banner is-error stale-banner">

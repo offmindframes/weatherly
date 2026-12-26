@@ -443,6 +443,63 @@ p {
 .content-body {
   width: 100%;
   padding: 0 clamp(16px, 2.2vw, 38px);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.content-body.is-ptr-pulling {
+  transition: none;
+}
+
+.ptr-indicator {
+  position: absolute;
+  top: calc(env(safe-area-inset-top, 0px) + 28px);
+  left: 50%;
+  z-index: 35;
+  pointer-events: none;
+  will-change: transform, opacity;
+  transition:
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.2s ease;
+}
+
+.ptr-indicator.is-pulling {
+  transition: none;
+}
+
+.ptr-pill {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--ink-dim);
+  background: var(--card-strong, rgba(24, 32, 48, 0.84));
+  border: 1px solid var(--edge-hi);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  transition:
+    color 0.16s ease,
+    border-color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+[data-theme='light'] .ptr-pill {
+  background: rgba(255, 255, 255, 0.9);
+  box-shadow: 0 8px 22px rgba(15, 23, 42, 0.14);
+}
+
+.ptr-indicator.is-ready .ptr-pill,
+.ptr-indicator.is-refreshing .ptr-pill {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--edge-hi));
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .content-body,
+  .ptr-indicator {
+    transition: none;
+  }
 }
 
 .content-body > .view-stack {
