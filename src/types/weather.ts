@@ -2,6 +2,26 @@ export type ThemeMode = 'dark' | 'light';
 export type TempUnit = 'c' | 'f';
 export type WindUnit = 'ms' | 'kmh';
 export type PressureUnit = 'mmhg' | 'hpa';
+export type MiniMapPosition = 'below-hourly' | 'below-hero' | 'auto';
+export type LanguageCode =
+  | 'ru'
+  | 'en'
+  | 'de'
+  | 'fr'
+  | 'es'
+  | 'it'
+  | 'pt'
+  | 'pl'
+  | 'tr'
+  | 'zh-CN'
+  | 'zh-TW'
+  | 'ja'
+  | 'ko'
+  | 'vi'
+  | 'th'
+  | 'id'
+  | 'hi'
+  | 'bn';
 
 export type ViewId = 'home' | 'map' | 'thirty-day' | 'uv' | 'settings';
 
@@ -16,11 +36,13 @@ export type MapLayerId =
 export interface City {
   id: string;
   name: string;
+  district?: string;
   region?: string;
   country?: string;
   latitude: number;
   longitude: number;
   timezone?: string;
+  nameLang?: LanguageCode;
 }
 
 export interface ModuleToggles {
@@ -58,16 +80,23 @@ export interface ModuleToggles {
   mapLayerSnowDepth: boolean;
   mapLayerAirQuality: boolean;
 
+  // Map controls
+  mapZoomButtons: boolean;
+  mapLeftHand: boolean;
+
   // Conditional behavior & optional features
   hideUvOnHomeWhenLow: boolean;
   enableGeolocation: boolean;
+  weatherAnimations: boolean;
 }
 
 export interface AppSettings {
   theme: ThemeMode;
+  language: LanguageCode;
   tempUnit: TempUnit;
   windUnit: WindUnit;
   pressureUnit: PressureUnit;
+  miniMapPosition: MiniMapPosition;
   toggles: ModuleToggles;
 }
 
@@ -131,6 +160,7 @@ export interface ForecastData {
   timezoneAbbreviation: string;
   utcOffsetSeconds: number;
   fetchedAt: number;
+  fromCache?: boolean;
   current: CurrentWeather;
   hourly: HourlyPoint[];
   daily: DailyRaw[];
@@ -183,6 +213,7 @@ export interface DayPartSummary {
   pressureMsl: number | null;
   precipitation: number | null;
   precipitationProbability: number | null;
+  uvIndexMax: number | null;
 }
 
 export type DaySourceKind = 'past' | 'forecast' | 'climate-avg';

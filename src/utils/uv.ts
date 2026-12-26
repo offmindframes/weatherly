@@ -1,3 +1,5 @@
+import { t } from '../i18n';
+
 export type UvLevelKey = 'low' | 'moderate' | 'high' | 'very-high' | 'extreme';
 
 export interface UvProtectionKey {
@@ -11,6 +13,7 @@ export interface UvLevelInfo {
   label: string;
   shortLabel: string;
   color: string;
+  tone: string;
   gradientStart: string;
   gradientEnd: string;
   barColor: string;
@@ -18,99 +21,107 @@ export interface UvLevelInfo {
   protections: UvProtectionKey[];
 }
 
-export const UV_LEVELS: UvLevelInfo[] = [
-  {
-    key: 'low',
-    range: '0–2',
-    label: 'Низкий',
-    shortLabel: 'Низкий',
-    color: '#34c759',
-    gradientStart: '#1f5c35',
-    gradientEnd: '#143321',
-    barColor: '#40c463',
-    advice: 'Защита не требуется — можно спокойно гулять на улице.',
-    protections: [{ id: 'glasses', label: 'Очки на ярком солнце' }],
-  },
-  {
-    key: 'moderate',
-    range: '3–5',
-    label: 'Умеренный',
-    shortLabel: 'Умерен.',
-    color: '#f5b82e',
-    gradientStart: '#6f5112',
-    gradientEnd: '#35260b',
-    barColor: '#f5b82e',
-    advice: 'Днём лучше держаться в тени и пользоваться кремом SPF 30.',
-    protections: [
-      { id: 'spf', label: 'SPF 30+' },
-      { id: 'glasses', label: 'Очки' },
-      { id: 'hat', label: 'Головной убор' },
-    ],
-  },
-  {
-    key: 'high',
-    range: '6–7',
-    label: 'Высокий',
-    shortLabel: 'Высокий',
-    color: '#ff8a2a',
-    gradientStart: '#7d3a0e',
-    gradientEnd: '#3b1c0a',
-    barColor: '#ff8a2a',
-    advice: 'Обязательны SPF 30–50, очки и кепка. Избегайте прямого солнца с 11:00 до 16:00.',
-    protections: [
-      { id: 'spf', label: 'SPF 30–50' },
-      { id: 'hat', label: 'Кепка / шляпа' },
-      { id: 'glasses', label: 'Очки' },
-      { id: 'shade', label: 'Тень днём' },
-    ],
-  },
-  {
-    key: 'very-high',
-    range: '8–10',
-    label: 'Очень высокий',
-    shortLabel: 'Оч. выс.',
-    color: '#ff4d4f',
-    gradientStart: '#851e27',
-    gradientEnd: '#3a1116',
-    barColor: '#ff5252',
-    advice: 'Высокий риск ожога за 15–25 минут. Нужна максимальная защита и тень.',
-    protections: [
-      { id: 'spf', label: 'SPF 50+' },
-      { id: 'hat', label: 'Кепка' },
-      { id: 'glasses', label: 'Очки' },
-      { id: 'clothes', label: 'Лёгкая одежда' },
-      { id: 'shade', label: 'В помещение / тень' },
-    ],
-  },
-  {
-    key: 'extreme',
-    range: '11+',
-    label: 'Экстремальный',
-    shortLabel: 'Экстрем.',
-    color: '#b066ff',
-    gradientStart: '#4c207a',
-    gradientEnd: '#211036',
-    barColor: '#b066ff',
-    advice: 'Опасно находиться под прямым солнцем — лучше остаться в помещении днём.',
-    protections: [
-      { id: 'shade', label: 'Остаться в помещении' },
-      { id: 'spf', label: 'SPF 50+' },
-      { id: 'clothes', label: 'Закрытая одежда' },
-      { id: 'hat', label: 'Шляпа' },
-      { id: 'glasses', label: 'Очки' },
-    ],
-  },
-];
+export function getUvLevels(): UvLevelInfo[] {
+  return [
+    {
+      key: 'low',
+      range: '0–2',
+      label: t.uv.levels.low.label,
+      shortLabel: t.uv.levels.low.shortLabel,
+      color: '#34c759',
+      tone: '#83e1b4',
+      gradientStart: '#1f5c35',
+      gradientEnd: '#143321',
+      barColor: '#83e1b4',
+      advice: t.uv.levels.low.advice,
+      protections: [{ id: 'glasses', label: t.uv.levels.low.protections.glasses }],
+    },
+    {
+      key: 'moderate',
+      range: '3–5',
+      label: t.uv.levels.moderate.label,
+      shortLabel: t.uv.levels.moderate.shortLabel,
+      color: '#f5b82e',
+      tone: '#ffcf75',
+      gradientStart: '#6f5112',
+      gradientEnd: '#35260b',
+      barColor: '#ffcf75',
+      advice: t.uv.levels.moderate.advice,
+      protections: [
+        { id: 'spf', label: t.uv.levels.moderate.protections.spf },
+        { id: 'glasses', label: t.uv.levels.moderate.protections.glasses },
+        { id: 'hat', label: t.uv.levels.moderate.protections.hat },
+      ],
+    },
+    {
+      key: 'high',
+      range: '6–7',
+      label: t.uv.levels.high.label,
+      shortLabel: t.uv.levels.high.shortLabel,
+      color: '#ff8a2a',
+      tone: '#ffac75',
+      gradientStart: '#7d3a0e',
+      gradientEnd: '#3b1c0a',
+      barColor: '#ffac75',
+      advice: t.uv.levels.high.advice,
+      protections: [
+        { id: 'spf', label: t.uv.levels.high.protections.spf },
+        { id: 'hat', label: t.uv.levels.high.protections.hat },
+        { id: 'glasses', label: t.uv.levels.high.protections.glasses },
+        { id: 'shade', label: t.uv.levels.high.protections.shade },
+      ],
+    },
+    {
+      key: 'very-high',
+      range: '8–10',
+      label: t.uv.levels['very-high'].label,
+      shortLabel: t.uv.levels['very-high'].shortLabel,
+      color: '#ff4d4f',
+      tone: '#ff888b',
+      gradientStart: '#851e27',
+      gradientEnd: '#3a1116',
+      barColor: '#ff888b',
+      advice: t.uv.levels['very-high'].advice,
+      protections: [
+        { id: 'spf', label: t.uv.levels['very-high'].protections.spf },
+        { id: 'hat', label: t.uv.levels['very-high'].protections.hat },
+        { id: 'glasses', label: t.uv.levels['very-high'].protections.glasses },
+        { id: 'clothes', label: t.uv.levels['very-high'].protections.clothes },
+        { id: 'shade', label: t.uv.levels['very-high'].protections.shade },
+      ],
+    },
+    {
+      key: 'extreme',
+      range: '11+',
+      label: t.uv.levels.extreme.label,
+      shortLabel: t.uv.levels.extreme.shortLabel,
+      color: '#b066ff',
+      tone: '#c2aaff',
+      gradientStart: '#4c207a',
+      gradientEnd: '#211036',
+      barColor: '#c2aaff',
+      advice: t.uv.levels.extreme.advice,
+      protections: [
+        { id: 'shade', label: t.uv.levels.extreme.protections.shade },
+        { id: 'spf', label: t.uv.levels.extreme.protections.spf },
+        { id: 'clothes', label: t.uv.levels.extreme.protections.clothes },
+        { id: 'hat', label: t.uv.levels.extreme.protections.hat },
+        { id: 'glasses', label: t.uv.levels.extreme.protections.glasses },
+      ],
+    },
+  ];
+}
 
 export function roundUvIndex(uv: number): number {
   return Math.max(0, Math.round(uv));
 }
 
 export function getUvLevel(uv: number): UvLevelInfo {
+  const levels = getUvLevels();
   const value = roundUvIndex(uv);
-  if (value <= 2) return UV_LEVELS[0];
-  if (value <= 5) return UV_LEVELS[1];
-  if (value <= 7) return UV_LEVELS[2];
-  if (value <= 10) return UV_LEVELS[3];
-  return UV_LEVELS[4];
+  if (value <= 2) return levels[0];
+  if (value <= 5) return levels[1];
+  if (value <= 7) return levels[2];
+  if (value <= 10) return levels[3];
+  return levels[4];
 }

@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Droplets, Eye, Gauge, Navigation, Waves, Wind } from 'lucide-react';
+import { fmt, t } from '../i18n';
 import { AppSettings, UnifiedDay } from '../types/weather';
 import {
   aqiLabel,
@@ -14,6 +15,7 @@ import {
 import { getMoonPhase } from '../utils/moon';
 import { getUvLevel, roundUvIndex } from '../utils/uv';
 import { describeWmo } from '../utils/wmo';
+import { MoonPhaseIcon } from './MoonPhaseIcon';
 import { WeatherIcon } from './WeatherIcon';
 
 interface DayHoverPopoverProps {
@@ -79,9 +81,11 @@ export const DayHoverPopover: React.FC<DayHoverPopoverProps> = ({
           {formatDayWithWeekday(day.date)}
         </span>
         {day.source === 'climate-avg' && (
-          <span className="badge badge-muted">ср. за {day.yearsSampled ?? 10} лет</span>
+          <span className="badge badge-muted">
+            {fmt(t.common.avgForYearsLower, { years: day.yearsSampled ?? 10 })}
+          </span>
         )}
-        {day.source === 'past' && <span className="badge badge-muted">факт</span>}
+        {day.source === 'past' && <span className="badge badge-muted">{t.common.factBadgeLower}</span>}
       </div>
 
       <div className="day-popover-main">
@@ -94,7 +98,7 @@ export const DayHoverPopover: React.FC<DayHoverPopoverProps> = ({
           {toggles.showDescription && <div className="day-popover-desc">{wmo.label}</div>}
           {toggles.showFeelsLike && day.source !== 'climate-avg' && day.apparentDay != null && (
             <div className="day-popover-feels">
-              Ощущается как {formatTemp(day.apparentDay, tempUnit)}
+              {fmt(t.home.feelsLike, { temp: formatTemp(day.apparentDay, tempUnit) })}
             </div>
           )}
         </div>
@@ -149,14 +153,14 @@ export const DayHoverPopover: React.FC<DayHoverPopoverProps> = ({
         {toggles.showWaterTemp && day.waterTemp != null && (
           <div className="popover-metric">
             <Waves size={14} className="accent-blue" />
-            <span>Вода {formatTemp(day.waterTemp, tempUnit)}</span>
+            <span>{fmt(t.dayCard.waterShort, { temp: formatTemp(day.waterTemp, tempUnit) })}</span>
           </div>
         )}
         {uv && day.uvIndexMax != null && (
           <div className="popover-metric">
             <Eye size={14} style={{ color: uv.color }} />
             <span>
-              УФ {roundUvIndex(day.uvIndexMax)} · {uv.shortLabel}
+              {fmt(t.dayCard.uvShort, { value: roundUvIndex(day.uvIndexMax), level: uv.shortLabel })}
             </span>
           </div>
         )}
@@ -168,7 +172,7 @@ export const DayHoverPopover: React.FC<DayHoverPopoverProps> = ({
         )}
         {moon && (
           <div className="popover-metric">
-            <span>{moon.emoji}</span>
+            <MoonPhaseIcon phase={moon.phase} size={14} />
             <span>{moon.label}</span>
           </div>
         )}
