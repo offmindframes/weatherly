@@ -1,4 +1,4 @@
-import { AppSettings, City, ModuleToggles } from '../types/weather';
+import { AppSettings, City, MiniMapPosition, ModuleToggles } from '../types/weather';
 
 const SETTINGS_KEY = 'weatherly.settings.v1';
 const FAVORITES_KEY = 'weatherly.favorites.v1';
@@ -43,7 +43,8 @@ export const DEFAULT_TOGGLES: ModuleToggles = {
   mapLayerAirQuality: true,
 
   hideUvOnHomeWhenLow: false,
-  enableGeolocation: false,
+  enableGeolocation: true,
+  weatherAnimations: true,
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -51,6 +52,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   tempUnit: 'c',
   windUnit: 'ms',
   pressureUnit: 'mmhg',
+  miniMapPosition: 'below-hourly',
   toggles: DEFAULT_TOGGLES,
 };
 
@@ -247,11 +249,16 @@ export function loadSettings(): AppSettings {
     if (typeof rawToggles.homeDayCards !== 'boolean' && typeof rawToggles.homeTodayCard === 'boolean') {
       toggles.homeDayCards = rawToggles.homeTodayCard;
     }
+    const miniMapPosition: MiniMapPosition =
+      parsed.miniMapPosition === 'below-hero' || parsed.miniMapPosition === 'auto'
+        ? parsed.miniMapPosition
+        : 'below-hourly';
     return {
       theme: parsed.theme === 'light' ? 'light' : 'dark',
       tempUnit: parsed.tempUnit === 'f' ? 'f' : 'c',
       windUnit: parsed.windUnit === 'kmh' ? 'kmh' : 'ms',
       pressureUnit: parsed.pressureUnit === 'hpa' ? 'hpa' : 'mmhg',
+      miniMapPosition,
       toggles,
     };
   } catch {

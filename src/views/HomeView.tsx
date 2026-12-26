@@ -1,5 +1,7 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   Droplets,
   Gauge,
   Navigation,
@@ -9,6 +11,7 @@ import {
   Wind,
 } from 'lucide-react';
 import { DayPartCard } from '../components/DayPartCard';
+import { HeroSky } from '../components/HeroSky';
 import { MiniMapCard } from '../components/MiniMapCard';
 import { TenDayChart } from '../components/TenDayChart';
 import { WeatherIcon } from '../components/WeatherIcon';
@@ -17,17 +20,19 @@ import {
   AppSettings,
   City,
   ForecastData,
+  HourlyPoint,
   MarineData,
+  TempUnit,
   UnifiedDay,
   ViewId,
 } from '../types/weather';
 import {
   aqiLabel,
   formatCurrentPrecipLabel,
+  formatDayMonthFull,
   formatDuration,
   formatHourFromIso,
   formatPercent,
-  formatPrecip,
   formatPressure,
   formatTemp,
   formatWind,
@@ -35,7 +40,7 @@ import {
 } from '../utils/format';
 import { getMoonPhase } from '../utils/moon';
 import { getUvLevel, roundUvIndex } from '../utils/uv';
-import { describeWmo } from '../utils/wmo';
+import { describeWmo, isPrecipWmoCode } from '../utils/wmo';
 
 interface HomeViewProps {
   city: City;
@@ -54,6 +59,131 @@ interface HomeViewProps {
   onHoverDay: (day: UnifiedDay | null, rect: DOMRect | null) => void;
 }
 
+function isWetPoint(code: number | null | undefined, precipMm: number | null | undefined): boolean {
+  if (precipMm != null && Number.isFinite(precipMm) && precipMm > 0) return true;
+  return isPrecipWmoCode(code);
+}
+
+/**
+ * Determines whether precipitation is occurring now or expected within the next 2 hours.
+ * Relies strictly on non-zero precipitation amount or precipitation WMO codes (never probability alone).
+ */
+function isWetNowOrNextTwoHours(forecast: ForecastData, nextHours: HourlyPoint[]): boolean {
+  const cur = forecast.current;
+  if (isWetPoint(cur.weatherCode, cur.precipitation)) return true;
+  const windowHours = nextHours.slice(0, 3);
+  return windowHours.some((h) => isWetPoint(h.weatherCode, h.precipitation));
+}
+
+function precipNoun(code: number | null | undefined): {
+  subject: string;
+  verbStop: string;
+  verbStart: string;
+} {
+  if (code === 95 || code === 96 || code === 99) {
+    return { subject: 'гроза', verbStop: 'стихнет', verbStart: 'ожидается' };
+  }
+  if (code === 75 || code === 86) {
+    return { subject: 'сильный снег', verbStop: 'ослабеет', verbStart: 'ожидается' };
+  }
+  if (code === 71 || code === 73 || code === 77 || code === 85) {
+    return { subject: 'снег', verbStop: 'прекратится', verbStart: 'ожидается' };
+  }
+  if (code === 56 || code === 57 || code === 66 || code === 67) {
+    return { subject: 'ледяной дождь', verbStop: 'прекратится', verbStart: 'ожидается' };
+  }
+  if (code === 51 || code === 53 || code === 55) {
+    return { subject: 'морось', verbStop: 'закончится', verbStart: 'ожидается' };
+  }
+  if (code === 65 || code === 81 || code === 82) {
+    return { subject: 'ливень', verbStop: 'ослабеет', verbStart: 'ожидается' };
+  }
+  if (code === 61 || code === 63 || code === 80) {
+    return { subject: 'дождь', verbStop: 'прекратится', verbStart: 'ожидается' };
+  }
+  return { subject: 'осадки', verbStop: 'прекратятся', verbStart: 'ожидаются' };
+}
+
+function capitalize(str: string): string {
+  return str.length > 0 ? str[0].toUpperCase() + str.slice(1) : str;
+}
+
+/**
+ * Builds an honest weather hint strictly from real current + hourly Open-Meteo data
+ * without fabricated minute-level precision.
+ */
+function buildWeatherHint(
+  forecast: ForecastData,
+  nextHours: HourlyPoint[],
+  today: UnifiedDay | undefined,
+  tempUnit: TempUnit
+): string | null {
+  const cur = forecast.current;
+  const horizon = nextHours.slice(0, 12);
+
+  if (horizon.length === 0) {
+    return formatCurrentPrecipLabel(cur.precipitation, cur.intervalSeconds);
+  }
+
+  const wetNow = isWetPoint(cur.weatherCode, cur.precipitation);
+
+  if (wetNow) {
+    const noun = precipNoun(cur.weatherCode);
+    const dryIdx = horizon.findIndex((h, idx) => idx >= 1 && !isWetPoint(h.weatherCode, h.precipitation));
+    if (dryIdx >= 1) {
+      const stopTime = formatHourFromIso(horizon[dryIdx].time);
+      return `К ${stopTime} ${noun.subject} ${noun.verbStop}`;
+    }
+    return `${capitalize(noun.subject)} сохранится ближайшие часы`;
+  }
+
+  // Check for upcoming precipitation within next 12 hours
+  const wetIdx = horizon.findIndex((h, idx) => idx >= 1 && isWetPoint(h.weatherCode, h.precipitation));
+  if (wetIdx >= 1) {
+    const noun = precipNoun(horizon[wetIdx].weatherCode);
+    const startTime = formatHourFromIso(horizon[wetIdx].time);
+    if (wetIdx === 1) {
+      return `В ближайший час ${noun.verbStart} ${noun.subject}`;
+    }
+    if (wetIdx === 2) {
+      return `Около ${startTime} ${noun.verbStart} ${noun.subject}`;
+    }
+    return `После ${startTime} ${noun.verbStart} ${noun.subject}`;
+  }
+
+  // Fog clearing hint
+  if (cur.weatherCode === 45 || cur.weatherCode === 48) {
+    const clearIdx = horizon.findIndex(
+      (h, idx) => idx >= 1 && h.weatherCode != null && h.weatherCode !== 45 && h.weatherCode !== 48
+    );
+    if (clearIdx >= 1) {
+      return `К ${formatHourFromIso(horizon[clearIdx].time)} туман рассеется`;
+    }
+    return 'Туман сохранится ближайшие часы';
+  }
+
+  // Night cooling hint when clear/dry and temperature drops noticeably
+  if (!cur.isDay && cur.temperature != null) {
+    const temps = horizon
+      .slice(1, 9)
+      .map((h) => h.temperature)
+      .filter((t): t is number => t != null && Number.isFinite(t));
+    if (temps.length > 0) {
+      const minT = Math.min(...temps);
+      if (cur.temperature - minT >= 3) {
+        return `К утру похолодает до ${formatTemp(minT, tempUnit)}`;
+      }
+    }
+  }
+
+  // Daytime dry hint up to sunset if sunset is still ahead
+  if (cur.isDay && today?.sunset && today.sunset > cur.time) {
+    return 'До заката без осадков';
+  }
+
+  return 'Ближайшие часы без осадков';
+}
+
 export const HomeView: React.FC<HomeViewProps> = ({
   city,
   forecast,
@@ -70,35 +200,65 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onSelectDay,
   onHoverDay,
 }) => {
-  const { toggles, tempUnit, windUnit, pressureUnit } = settings;
+  const { toggles, tempUnit, windUnit, pressureUnit, miniMapPosition } = settings;
   const cur = forecast.current;
   const todayIso = cur.time.slice(0, 10);
   const wmo = describeWmo(cur.weatherCode);
   const tenDays = upcomingDays.slice(0, 10);
+  const hourlyScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!focusedDate) return;
     const el = document.getElementById(`day-card-${focusedDate}`);
     if (el) {
-      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      const reduced =
+        !toggles.weatherAnimations ||
+        (typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
     }
     const timer = window.setTimeout(onClearFocus, 1800);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [focusedDate, focusSeq, onClearFocus]);
+  }, [focusedDate, focusSeq, onClearFocus, toggles.weatherAnimations]);
 
   const currentHourIso = cur.time.slice(0, 13);
-  const foundStartIdx = forecast.hourly.findIndex((h) => h.time.slice(0, 13) >= currentHourIso);
-  const nextHours = foundStartIdx >= 0 ? forecast.hourly.slice(foundStartIdx, foundStartIdx + 24) : [];
+  const nextHours = useMemo(() => {
+    const foundStartIdx = forecast.hourly.findIndex((h) => h.time.slice(0, 13) >= currentHourIso);
+    return foundStartIdx >= 0 ? forecast.hourly.slice(foundStartIdx, foundStartIdx + 24) : [];
+  }, [forecast.hourly, currentHourIso]);
+
+  const weatherHint = useMemo(
+    () => buildWeatherHint(forecast, nextHours, today, tempUnit),
+    [forecast, nextHours, today, tempUnit]
+  );
+
+  const showMiniMap = toggles.homeMiniMap && toggles.tabMap;
+  const showHourly = toggles.homeHourly && nextHours.length > 0;
+  const miniMapAboveHourly =
+    !showHourly ||
+    miniMapPosition === 'below-hero' ||
+    (miniMapPosition === 'auto' && isWetNowOrNextTwoHours(forecast, nextHours));
+
+  const scrollHourly = (direction: -1 | 1) => {
+    const el = hourlyScrollRef.current;
+    if (!el) return;
+    const reduced =
+      !toggles.weatherAnimations ||
+      (typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    el.scrollBy({
+      left: direction * Math.max(220, el.clientWidth * 0.8),
+      behavior: reduced ? 'auto' : 'smooth',
+    });
+  };
 
   const todayUvMax = today?.uvIndexMax ?? null;
   const uvKnownValue = cur.uvIndex ?? todayUvMax;
   const uvForLowCheck = todayUvMax ?? cur.uvIndex;
   const hideUvCard =
     toggles.hideUvOnHomeWhenLow && uvForLowCheck != null && roundUvIndex(uvForLowCheck) <= 2;
-
-  const currentPrecipLabel = formatCurrentPrecipLabel(cur.precipitation, cur.intervalSeconds);
 
   const wellnessCards: Array<{ key: string; node: React.ReactNode }> = [];
 
@@ -277,91 +437,126 @@ export const HomeView: React.FC<HomeViewProps> = ({
     });
   }
 
+  const miniMapNode = showMiniMap ? (
+    <MiniMapCard city={city} theme={settings.theme} onOpenMap={onOpenMap} />
+  ) : null;
+
   return (
-    <div className="view-stack">
-      {/* Live Mini-Map Header */}
-      {toggles.homeMiniMap && toggles.tabMap && (
-        <MiniMapCard city={city} theme={settings.theme} onOpenMap={onOpenMap} />
-      )}
-
-      {/* Hero current weather */}
-      <section className="card hero-card">
-        <div className="hero-top">
-          <div className="hero-left">
-            <div className="hero-city">
-              <h1>{city.name}</h1>
-              {city.region && city.region !== city.name && (
-                <span className="hero-region">{city.region}</span>
-              )}
-            </div>
-            <div className="hero-temp-row">
-              <span className="hero-temp">{formatTemp(cur.temperature, tempUnit)}</span>
-              <WeatherIcon code={cur.weatherCode} isDay={cur.isDay} size={68} />
-            </div>
-            <div className="hero-summary">
-              {toggles.showDescription && <span className="hero-desc">{wmo.label}</span>}
-              {toggles.showFeelsLike && cur.apparentTemperature != null && (
-                <span className="hero-feels">
-                  Ощущается как {formatTemp(cur.apparentTemperature, tempUnit)}
-                </span>
-              )}
-              {toggles.showPrecipitation && currentPrecipLabel && (
-                <span className="hero-precip">{currentPrecipLabel}</span>
-              )}
-            </div>
-          </div>
-
-          <div className="hero-quick-stats">
-            {toggles.showWind && (
-              <div className="hero-stat">
-                <Wind size={16} />
-                <span>{formatWind(cur.windSpeed, windUnit)}</span>
-                {cur.windDirection != null && (
-                  <span className="muted">{windDirectionLabel(cur.windDirection)}</span>
-                )}
-              </div>
-            )}
-            {toggles.showHumidity && (
-              <div className="hero-stat">
-                <Droplets size={16} />
-                <span>{formatPercent(cur.humidity)}</span>
-              </div>
-            )}
-            {toggles.showPressure && (
-              <div className="hero-stat">
-                <Gauge size={16} />
-                <span>{formatPressure(cur.pressureMsl, pressureUnit)}</span>
-              </div>
-            )}
-          </div>
+    <div className="view-stack home-grid">
+      {/* Hero Canvas 2D Landscape */}
+      <HeroSky
+        weatherCode={cur.weatherCode}
+        isDay={cur.isDay}
+        animationsEnabled={toggles.weatherAnimations}
+      >
+        <div className="hero-place">
+          <h1>{city.name}</h1>
+          <small>
+            {formatDayMonthFull(todayIso)} · {formatHourFromIso(cur.time)}
+          </small>
         </div>
 
-        {/* Hourly strip */}
-        {toggles.homeHourly && nextHours.length > 0 && (
-          <div className="hourly-strip" role="list" aria-label="Почасовой прогноз">
-            {nextHours.map((h, i) => (
-              <div key={h.time} className={`hourly-item ${i === 0 ? 'is-now' : ''}`} role="listitem">
-                <span className="hourly-time">
-                  {i === 0 ? 'Сейчас' : formatHourFromIso(h.time)}
-                </span>
-                <WeatherIcon code={h.weatherCode} isDay={h.isDay ?? true} size={28} />
-                <span className="hourly-temp">{formatTemp(h.temperature, tempUnit)}</span>
-                {toggles.showPrecipitation && (
-                  <span className="hourly-precip">
-                    {h.precipitation != null && h.precipitation >= 0.1
-                      ? formatPrecip(h.precipitation)
-                      : h.precipitationProbability != null && h.precipitationProbability >= 20
-                        ? `${Math.round(h.precipitationProbability)}%`
-                        : ''}
-                  </span>
-                )}
-              </div>
-            ))}
+        <div className="hero-temp tabular">{formatTemp(cur.temperature, tempUnit)}</div>
+
+        <div className="hero-summary">
+          {toggles.showDescription && <strong className="hero-cond">{wmo.label}</strong>}
+          {toggles.showFeelsLike && cur.apparentTemperature != null && (
+            <span className="hero-feels">
+              Ощущается как {formatTemp(cur.apparentTemperature, tempUnit)}
+            </span>
+          )}
+        </div>
+
+        {weatherHint && (
+          <div className="hero-hint">
+            <svg
+              width="19"
+              height="19"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.7"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M2 10q5 14 10 0 5 14 10-1M2 5q5 14 10 0 5 14 10-1" />
+            </svg>
+            <span>{weatherHint}</span>
           </div>
         )}
-      </section>
+      </HeroSky>
 
-      {/* Погода и самочувствие — strictly wrapping grid, NO horizontal scroll */}
+      {/* Mini-Map above hourly when configured or Auto triggers on precipitation */}
+      {miniMapAboveHourly && miniMapNode}
+
+      {/* Hourly Strip Card (up to 24 hours, non-interactive tiles) */}
+      {showHourly && (
+        <section className="card hourly-card" aria-label="Почасовой прогноз">
+          <div className="card-heading">
+            <h2>По часам</h2>
+            <div className="hourly-arrows">
+              <button
+                type="button"
+                className="heading-icon-btn"
+                onClick={() => scrollHourly(-1)}
+                aria-label="Раньше"
+                title="Раньше"
+              >
+                <ChevronLeft size={18} />
+              </button>
+              <button
+                type="button"
+                className="heading-icon-btn"
+                onClick={() => scrollHourly(1)}
+                aria-label="Позже"
+                title="Позже"
+              >
+                <ChevronRight size={18} />
+              </button>
+            </div>
+          </div>
+
+          <div ref={hourlyScrollRef} className="hourly-scroll">
+            <div className="hourly-strip" role="list">
+              {nextHours.map((h, i) => {
+                const isNow = i === 0;
+                const hourCode = isNow && cur.weatherCode != null ? cur.weatherCode : h.weatherCode;
+                const hourIsDay = isNow ? cur.isDay : (h.isDay ?? true);
+                const hourTemp = isNow && cur.temperature != null ? cur.temperature : h.temperature;
+                const precipProb = h.precipitationProbability;
+
+                return (
+                  <div
+                    key={h.time}
+                    className={`hourly-item ${isNow ? 'is-now' : ''}`}
+                    role="listitem"
+                    aria-current={isNow ? 'time' : undefined}
+                  >
+                    <small className="hourly-time">
+                      {isNow ? 'Сейчас' : formatHourFromIso(h.time)}
+                    </small>
+                    <WeatherIcon code={hourCode} isDay={hourIsDay} size={39} />
+                    <b className="hourly-temp tabular">{formatTemp(hourTemp, tempUnit)}</b>
+                    {toggles.showPrecipitation && (
+                      <small className="hourly-precip tabular">
+                        {precipProb != null && Number.isFinite(precipProb)
+                          ? `${Math.round(precipProb)}%`
+                          : '—'}
+                      </small>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Mini-Map below hourly (default position) */}
+      {!miniMapAboveHourly && miniMapNode}
+
+      {/* Погода и самочувствие — Stage 2 will restyle cards in detail */}
       {toggles.homeWellness && wellnessCards.length > 0 && (
         <section className="section-block">
           <div className="section-header">

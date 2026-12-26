@@ -2,6 +2,7 @@ export type ThemeMode = 'dark' | 'light';
 export type TempUnit = 'c' | 'f';
 export type WindUnit = 'ms' | 'kmh';
 export type PressureUnit = 'mmhg' | 'hpa';
+export type MiniMapPosition = 'below-hourly' | 'below-hero' | 'auto';
 
 export type ViewId = 'home' | 'map' | 'thirty-day' | 'uv' | 'settings';
 
@@ -61,6 +62,7 @@ export interface ModuleToggles {
   // Conditional behavior & optional features
   hideUvOnHomeWhenLow: boolean;
   enableGeolocation: boolean;
+  weatherAnimations: boolean;
 }
 
 export interface AppSettings {
@@ -68,6 +70,7 @@ export interface AppSettings {
   tempUnit: TempUnit;
   windUnit: WindUnit;
   pressureUnit: PressureUnit;
+  miniMapPosition: MiniMapPosition;
   toggles: ModuleToggles;
 }
 

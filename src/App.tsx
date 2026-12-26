@@ -2,15 +2,20 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   CalendarRange,
   Home,
+  Loader2,
   Map as MapIcon,
   Moon,
+  Plus,
   RefreshCw,
+  Search,
   Settings,
+  Star,
   Sun,
   SunMedium,
 } from 'lucide-react';
+import { BrandMark } from './components/BrandMark';
 import { CityOnboarding } from './components/CityOnboarding';
-import { CitySearch } from './components/CitySearch';
+import { CitySearchModal } from './components/CitySearch';
 import { DayHoverPopover } from './components/DayHoverPopover';
 import { WeatherMap } from './components/WeatherMap';
 import {
@@ -21,6 +26,7 @@ import {
   fetchArchiveAveragesForDates,
   fetchForecast,
   fetchMarineWaterTemp,
+  getCachedForecastTemp,
   getCurrentDateInTimezone,
   getCurrentHourPrefixInTimezone,
 } from './services/openMeteo';
@@ -45,6 +51,7 @@ import {
   ViewId,
 } from './types/weather';
 import { buildUnifiedDays } from './utils/forecastTransforms';
+import { formatTemp } from './utils/format';
 import { HomeView } from './views/HomeView';
 import { SettingsView } from './views/SettingsView';
 import { ThirtyDayView } from './views/ThirtyDayView';
@@ -62,6 +69,9 @@ export function App() {
   const [view, setView] = useState<ViewId>('home');
   const [focusedDay, setFocusedDay] = useState<{ date: string; seq: number } | null>(null);
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [geoLoading, setGeoLoading] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const [forecastEntry, setForecastEntry] = useState<CityBound<ForecastData> | null>(null);
   const [forecastLoading, setForecastLoading] = useState(() => activeCity !== null);
@@ -74,6 +84,7 @@ export function App() {
   const [archiveErrorEntry, setArchiveErrorEntry] = useState<CityBound<string> | null>(null);
 
   const [hovered, setHovered] = useState<{ date: string; rect: DOMRect } | null>(null);
+  const [headerScrolled, setHeaderScrolled] = useState(false);
   const contentScrollRef = useRef<HTMLDivElement>(null);
 
   const forecastCtrlRef = useRef<AbortController | null>(null);
@@ -82,6 +93,8 @@ export function App() {
   const aqReqIdRef = useRef(0);
   const marineCtrlRef = useRef<AbortController | null>(null);
   const marineReqIdRef = useRef(0);
+  const geoReqIdRef = useRef(0);
+  const noticeTimerRef = useRef<number | null>(null);
 
   const activeCityKey = activeCity ? coordKey(activeCity.latitude, activeCity.longitude) : '';
 
@@ -94,6 +107,32 @@ export function App() {
   const archiveError =
     activeCity && archiveErrorEntry?.cityKey === activeCityKey ? archiveErrorEntry.data : null;
 
+  const showNotice = useCallback((message: string) => {
+    if (noticeTimerRef.current != null) {
+      window.clearTimeout(noticeTimerRef.current);
+    }
+    setNotice(message);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setNotice(null);
+      noticeTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      geoReqIdRef.current += 1;
+      if (noticeTimerRef.current != null) {
+        window.clearTimeout(noticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Invalidate any in-flight geolocation request when city changes or geolocation toggle turns off
+  useEffect(() => {
+    geoReqIdRef.current += 1;
+    setGeoLoading(false);
+  }, [settings.toggles.enableGeolocation, activeCity?.id, activeCity?.latitude, activeCity?.longitude]);
+
   // Reset scroll position and stale day focus when switching top-level views (M16)
   useEffect(() => {
     if (view !== 'home') {
@@ -103,6 +142,7 @@ export function App() {
     if (contentScrollRef.current) {
       contentScrollRef.current.scrollTop = 0;
     }
+    setHeaderScrolled(false);
   }, [view]);
 
   // Dismiss hover popover on any scroll, resize, or Escape (M17)
@@ -127,7 +167,7 @@ export function App() {
     document.documentElement.dataset.theme = settings.theme;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', settings.theme === 'dark' ? '#0f1218' : '#f3f5f8');
+      meta.setAttribute('content', settings.theme === 'dark' ? '#171734' : '#f4f0e9');
     }
     const ok = saveSettings(settings);
     if (!ok) {
@@ -383,7 +423,14 @@ export function App() {
         if (!ctrl.signal.aborted) setArchiveLoading(false);
       });
     return () => ctrl.abort();
-  }, [needsArchive, forecastTodayIso, forecastLastDateIso, activeCity?.latitude, activeCity?.longitude, activeCityKey]);
+  }, [
+    needsArchive,
+    forecastTodayIso,
+    forecastLastDateIso,
+    activeCity?.latitude,
+    activeCity?.longitude,
+    activeCityKey,
+  ]);
 
   const allDays = useMemo(() => {
     if (!forecast) return [];
@@ -408,6 +455,8 @@ export function App() {
   }, [hovered, allDays]);
 
   const handleSelectCity = useCallback((city: City) => {
+    geoReqIdRef.current += 1;
+    setGeoLoading(false);
     setActiveCity(city);
     setHovered(null);
     setFocusedDay(null);
@@ -427,17 +476,54 @@ export function App() {
   }, []);
 
   // Unified city matching for favorites (prevents duplicate default cities: M5)
-  const handleToggleFavorite = useCallback((city: City) => {
-    setFavorites((prev) => {
-      const exists = prev.some((f) => isSameCity(f, city));
-      if (exists) {
-        return prev.length > 1 ? prev.filter((f) => !isSameCity(f, city)) : prev;
-      }
-      return [...prev, city];
-    });
-  }, []);
+  const handleToggleFavorite = useCallback(
+    (city: City) => {
+      setFavorites((prev) => {
+        const exists = prev.some((f) => isSameCity(f, city));
+        if (exists) {
+          if (prev.length <= 1) {
+            showNotice('Нельзя убрать последний избранный город');
+            return prev;
+          }
+          return prev.filter((f) => !isSameCity(f, city));
+        }
+        return [...prev, city];
+      });
+    },
+    [showNotice]
+  );
 
-  // Jump to day card on Home when 10-day cards feed is enabled
+  const handleGeolocate = useCallback(() => {
+    if (!settings.toggles.enableGeolocation) return;
+    if (!navigator.geolocation) {
+      showNotice('Геолокация недоступна в этом браузере');
+      return;
+    }
+    const reqId = ++geoReqIdRef.current;
+    setGeoLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        if (reqId !== geoReqIdRef.current) return;
+        setGeoLoading(false);
+        setActiveCity({
+          id: `geo-${pos.coords.latitude.toFixed(4)}-${pos.coords.longitude.toFixed(4)}`,
+          name: 'Моё место',
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+        });
+        setHovered(null);
+        setFocusedDay(null);
+      },
+      () => {
+        if (reqId !== geoReqIdRef.current) return;
+        setGeoLoading(false);
+        showNotice('Нет доступа к координатам');
+      },
+      { timeout: 8000 }
+    );
+  }, [settings.toggles.enableGeolocation, showNotice]);
+
+  // Jump to day card on Home when day cards feed is enabled
   const handleSelectDayToDetail = useCallback(
     (date: string) => {
       setHovered(null);
@@ -463,15 +549,60 @@ export function App() {
     if (needsMarine) void runMarineFetch(true);
   }, [runForecastFetch, runAirQualityFetch, runMarineFetch, needsAirQuality, needsMarine]);
 
+  const handleGoHomeTop = useCallback(() => {
+    setHovered(null);
+    setFocusedDay(null);
+    if (view !== 'home') {
+      setView('home');
+    } else if (contentScrollRef.current) {
+      const reduced =
+        !settings.toggles.weatherAnimations ||
+        (typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+      contentScrollRef.current.scrollTo({
+        top: 0,
+        behavior: reduced ? 'auto' : 'smooth',
+      });
+    }
+  }, [view, settings.toggles.weatherAnimations]);
+
+  // Primary navigation tabs (Settings lives in the top header, NOT in sidebar or bottom nav)
   const navItems: Array<{ id: ViewId; label: string; icon: React.ReactNode; visible: boolean }> = [
-    { id: 'home', label: 'Главная', icon: <Home size={18} />, visible: true },
-    { id: 'map', label: 'Карта', icon: <MapIcon size={18} />, visible: settings.toggles.tabMap },
-    { id: 'thirty-day', label: '30 дней', icon: <CalendarRange size={18} />, visible: settings.toggles.tabThirtyDay },
-    { id: 'uv', label: 'УФ-индекс', icon: <SunMedium size={18} />, visible: settings.toggles.tabUv },
-    { id: 'settings', label: 'Настройки', icon: <Settings size={18} />, visible: true },
+    { id: 'home', label: 'Главная', icon: <Home size={19} />, visible: true },
+    { id: 'map', label: 'Карта', icon: <MapIcon size={19} />, visible: settings.toggles.tabMap },
+    {
+      id: 'thirty-day',
+      label: '30 дней',
+      icon: <CalendarRange size={19} />,
+      visible: settings.toggles.tabThirtyDay,
+    },
+    {
+      id: 'uv',
+      label: 'УФ-индекс',
+      icon: <SunMedium size={19} />,
+      visible: settings.toggles.tabUv,
+    },
   ];
 
   const visibleNav = navItems.filter((n) => n.visible);
+
+  // Favorite city temperatures read ONLY from fresh local cache or active forecast (zero extra fetches)
+  const favoriteTemps = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const fav of favorites) {
+      const key = coordKey(fav.latitude, fav.longitude);
+      let tempC: number | null = null;
+      if (activeCity && isSameCity(fav, activeCity) && forecast?.current.temperature != null) {
+        tempC = forecast.current.temperature;
+      } else {
+        tempC = getCachedForecastTemp(fav.latitude, fav.longitude);
+      }
+      if (tempC != null) {
+        map.set(key, formatTemp(tempC, settings.tempUnit));
+      }
+    }
+    return map;
+  }, [favorites, activeCity, forecast, settings.tempUnit]);
 
   if (!activeCity) {
     return (
@@ -485,21 +616,33 @@ export function App() {
     );
   }
 
+  const activeIsFavorite = favorites.some((f) => isSameCity(f, activeCity));
+  const activeIsLastFavorite = activeIsFavorite && favorites.length <= 1;
+
   return (
-    <div className="app-shell">
+    <div
+      className={`app-shell ${!settings.toggles.weatherAnimations ? 'is-still' : ''}`}
+      data-page={view}
+    >
       {/* Desktop Sidebar */}
       <aside className="sidebar" aria-label="Навигация">
-        <div className="brand">
-          <img src="./icons/weatherly.svg" alt="" className="brand-icon" />
+        <button
+          type="button"
+          className="brand brand-btn"
+          onClick={handleGoHomeTop}
+          aria-label="Weatherly — на главную"
+        >
+          <BrandMark theme={settings.theme} size={39} className="brand-icon" />
           <span className="brand-name">Weatherly</span>
-        </div>
+        </button>
 
-        <nav className="sidebar-nav">
+        <nav className="sidebar-nav" aria-label="Разделы">
           {visibleNav.map((item) => (
             <button
               key={item.id}
               type="button"
               className={`nav-item ${view === item.id ? 'is-active' : ''}`}
+              aria-current={view === item.id ? 'page' : undefined}
               onClick={() => {
                 setHovered(null);
                 setView(item.id);
@@ -511,137 +654,251 @@ export function App() {
           ))}
         </nav>
 
-        <div className="sidebar-footer">
+        <div className="sidebar-eyebrow">Избранное</div>
+        <div className="sidebar-cities">
+          {favorites.map((city) => {
+            const isActive = isSameCity(city, activeCity);
+            const cachedLabel = favoriteTemps.get(coordKey(city.latitude, city.longitude));
+            return (
+              <button
+                key={city.id}
+                type="button"
+                className={`sidebar-city-btn ${isActive ? 'is-active' : ''}`}
+                aria-pressed={isActive}
+                onClick={() => handleSelectCity(city)}
+                title={city.name}
+              >
+                <span className="sidebar-city-name">{city.name}</span>
+                {cachedLabel && <b className="sidebar-city-temp tabular">{cachedLabel}</b>}
+              </button>
+            );
+          })}
           <button
             type="button"
-            className="sidebar-action-btn"
-            onClick={() =>
-              setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))
-            }
-            title="Переключить тему"
+            className="sidebar-add-btn"
+            onClick={() => setSearchOpen(true)}
           >
-            {settings.theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-            <span>{settings.theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}</span>
-          </button>
-          <button
-            type="button"
-            className="sidebar-action-btn"
-            onClick={handleRefresh}
-            disabled={forecastLoading}
-            title="Обновить прогноз"
-          >
-            <RefreshCw size={16} className={forecastLoading ? 'is-spinning' : ''} />
-            <span>Обновить</span>
+            <Plus size={18} />
+            <span>Добавить</span>
           </button>
         </div>
       </aside>
 
       {/* Main Content Area */}
       <main className={`main-area ${view === 'map' ? 'is-map-view' : ''}`}>
-        <header className="top-bar">
-          <CitySearch
-            activeCity={activeCity}
-            favorites={favorites}
-            enableGeolocation={settings.toggles.enableGeolocation}
-            onSelectCity={handleSelectCity}
-            onToggleFavorite={handleToggleFavorite}
-          />
-          <button
-            type="button"
-            className="mobile-refresh-btn"
-            onClick={handleRefresh}
-            disabled={forecastLoading}
-            aria-label="Обновить прогноз"
-          >
-            <RefreshCw size={17} className={forecastLoading ? 'is-spinning' : ''} />
-          </button>
-        </header>
-
-        <div ref={contentScrollRef} className={`content-scroll ${view === 'map' ? 'is-map-scroll' : ''}`}>
-          {storageWarning && view !== 'map' && (
-            <div className="view-stack" style={{ marginBottom: '12px' }}>
-              <div className="info-banner is-error stale-banner">
-                <span>{storageWarning}</span>
-                <button
-                  type="button"
-                  className="text-link"
-                  onClick={() => setStorageWarning(null)}
-                >
-                  Скрыть
-                </button>
-              </div>
-            </div>
-          )}
-
-          {forecastError && forecast && view !== 'map' && view !== 'settings' && (
-            <div className="view-stack" style={{ marginBottom: '12px' }}>
-              <div className="info-banner is-error stale-banner">
-                <span>
-                  Не удалось обновить прогноз ({forecastError}). Показаны ранее загруженные данные.
+        <div
+          ref={contentScrollRef}
+          className={`content-scroll ${view === 'map' ? 'is-map-scroll' : ''}`}
+          onScroll={(e) => {
+            const scrolled = e.currentTarget.scrollTop > 8;
+            setHeaderScrolled((prev) => (prev === scrolled ? prev : scrolled));
+          }}
+        >
+          <header className={`top-bar ${headerScrolled && view !== 'map' ? 'is-scrolled' : ''}`}>
+            <div className="top-bar-inner">
+              <button
+                type="button"
+                className="mini-brand-btn"
+                onClick={handleGoHomeTop}
+                aria-label="На главную"
+              >
+                <span className="brand">
+                  <BrandMark theme={settings.theme} size={33} className="brand-icon" />
+                  <span className="mini-brand-text">
+                    {view === 'home' ? 'Weatherly' : activeCity.name}
+                  </span>
                 </span>
+              </button>
+
+              <button
+                type="button"
+                className="header-btn header-find-btn"
+                onClick={() => setSearchOpen(true)}
+                aria-label={`Поиск города · ${activeCity.name}`}
+                title={`Поиск города · ${activeCity.name}`}
+              >
+                <Search size={18} />
+                <span className="header-find-label">{activeCity.name}</span>
+              </button>
+
+              {settings.toggles.enableGeolocation && (
                 <button
                   type="button"
-                  className="text-link"
-                  onClick={handleRefresh}
-                  disabled={forecastLoading}
+                  className="header-btn header-locate-btn"
+                  onClick={handleGeolocate}
+                  disabled={geoLoading}
+                  aria-label="Найти меня"
+                  title="Найти меня"
                 >
-                  Повторить
+                  {geoLoading ? (
+                    <Loader2 size={18} className="is-spinning" />
+                  ) : (
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                      <path d="M21 3 3 10.7l7.8 2.5L13.3 21Z" />
+                    </svg>
+                  )}
+                  <span>{geoLoading ? 'Ищу…' : 'Найти меня'}</span>
                 </button>
-              </div>
-            </div>
-          )}
+              )}
 
-          {view === 'map' ? (
-            <WeatherMap
-              activeCity={activeCity}
-              settings={settings}
-              timeZone={forecast?.timezone ?? activeCity.timezone}
-            />
-          ) : view === 'settings' ? (
-            <SettingsView settings={settings} onUpdate={setSettings} />
-          ) : forecastError && !forecast ? (
-            <div className="card state-card">
-              <h2>Не удалось загрузить погоду для {activeCity.name}</h2>
-              <p className="muted">{forecastError}</p>
-              <button type="button" className="primary-btn" onClick={handleRefresh}>
-                Повторить
+              <button
+                type="button"
+                className={`header-btn header-fav-btn ${activeIsFavorite ? 'is-fav' : ''}`}
+                onClick={() => handleToggleFavorite(activeCity)}
+                aria-label={
+                  activeIsLastFavorite
+                    ? `Последний избранный город · ${activeCity.name}`
+                    : activeIsFavorite
+                      ? `Убрать из избранного · ${activeCity.name}`
+                      : `Добавить в избранное · ${activeCity.name}`
+                }
+                title={
+                  activeIsLastFavorite
+                    ? 'Нельзя убрать последний избранный город'
+                    : activeIsFavorite
+                      ? `Убрать из избранного · ${activeCity.name}`
+                      : `Добавить в избранное · ${activeCity.name}`
+                }
+              >
+                <Star size={18} fill={activeIsFavorite ? 'currentColor' : 'none'} />
+              </button>
+
+              <button
+                type="button"
+                className="header-btn header-refresh-btn"
+                onClick={handleRefresh}
+                disabled={forecastLoading}
+                aria-label="Обновить прогноз"
+                title="Обновить прогноз"
+              >
+                <RefreshCw size={18} className={forecastLoading ? 'is-spinning' : ''} />
+              </button>
+
+              <button
+                type="button"
+                className="header-btn header-theme-btn"
+                onClick={() =>
+                  setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))
+                }
+                aria-label={settings.theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
+                title={settings.theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+              >
+                {settings.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+              </button>
+
+              <button
+                type="button"
+                className="header-btn header-tune-btn"
+                aria-pressed={view === 'settings'}
+                aria-label="Настройки"
+                title="Настройки"
+                onClick={() => {
+                  setHovered(null);
+                  setView('settings');
+                }}
+              >
+                <Settings size={18} />
+                <span>Настройки</span>
               </button>
             </div>
-          ) : !forecast ? (
-            <div className="card state-card">
-              <div className="skeleton-spinner" />
-              <p className="muted">Загружаю прогноз для {activeCity.name}…</p>
-            </div>
-          ) : view === 'home' ? (
-            <HomeView
-              city={activeCity}
-              forecast={forecast}
-              airQuality={airQuality}
-              marine={marine}
-              upcomingDays={upcomingDays}
-              today={today}
-              settings={settings}
-              focusedDate={focusedDay?.date ?? null}
-              focusSeq={focusedDay?.seq ?? 0}
-              onClearFocus={handleClearFocus}
-              onOpenMap={() => setView('map')}
-              onNavigate={setView}
-              onSelectDay={handleSelectDayToDetail}
-              onHoverDay={handleHoverDay}
-            />
-          ) : view === 'thirty-day' ? (
-            <ThirtyDayView
-              allDays={allDays}
-              todayIso={todayIso}
-              settings={settings}
-              archiveLoading={archiveLoading}
-              archiveError={archiveError}
-              onSelectForecastDay={handleSelectDayToDetail}
-              onHoverDay={handleHoverDay}
-            />
-          ) : view === 'uv' ? (
-            <UvIndexView forecast={forecast} />
-          ) : null}
+          </header>
+
+          <div className={`content-body ${view === 'map' ? 'is-map-body' : ''}`}>
+            {storageWarning && view !== 'map' && (
+              <div className="view-stack" style={{ marginBottom: '12px' }}>
+                <div className="info-banner is-error stale-banner">
+                  <span>{storageWarning}</span>
+                  <button
+                    type="button"
+                    className="text-link"
+                    onClick={() => setStorageWarning(null)}
+                  >
+                    Скрыть
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {forecastError && forecast && view !== 'map' && view !== 'settings' && (
+              <div className="view-stack" style={{ marginBottom: '12px' }}>
+                <div className="info-banner is-error stale-banner">
+                  <span>
+                    Не удалось обновить прогноз ({forecastError}). Показаны ранее загруженные данные.
+                  </span>
+                  <button
+                    type="button"
+                    className="text-link"
+                    onClick={handleRefresh}
+                    disabled={forecastLoading}
+                  >
+                    Повторить
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {view === 'map' ? (
+              <WeatherMap
+                activeCity={activeCity}
+                settings={settings}
+                timeZone={forecast?.timezone ?? activeCity.timezone}
+              />
+            ) : view === 'settings' ? (
+              <SettingsView
+                settings={settings}
+                forecastLoading={forecastLoading}
+                lastUpdatedAt={forecast?.fetchedAt ?? null}
+                onUpdate={setSettings}
+                onRefresh={handleRefresh}
+              />
+            ) : forecastError && !forecast ? (
+              <div className="view-stack">
+                <div className="card state-card">
+                  <h2>Не удалось загрузить погоду для {activeCity.name}</h2>
+                  <p className="muted">{forecastError}</p>
+                  <button type="button" className="primary-btn" onClick={handleRefresh}>
+                    Повторить
+                  </button>
+                </div>
+              </div>
+            ) : !forecast ? (
+              <div className="view-stack">
+                <div className="card state-card">
+                  <div className="skeleton-spinner" />
+                  <p className="muted">Загружаю прогноз для {activeCity.name}…</p>
+                </div>
+              </div>
+            ) : view === 'home' ? (
+              <HomeView
+                city={activeCity}
+                forecast={forecast}
+                airQuality={airQuality}
+                marine={marine}
+                upcomingDays={upcomingDays}
+                today={today}
+                settings={settings}
+                focusedDate={focusedDay?.date ?? null}
+                focusSeq={focusedDay?.seq ?? 0}
+                onClearFocus={handleClearFocus}
+                onOpenMap={() => setView('map')}
+                onNavigate={setView}
+                onSelectDay={handleSelectDayToDetail}
+                onHoverDay={handleHoverDay}
+              />
+            ) : view === 'thirty-day' ? (
+              <ThirtyDayView
+                allDays={allDays}
+                todayIso={todayIso}
+                settings={settings}
+                archiveLoading={archiveLoading}
+                archiveError={archiveError}
+                onSelectForecastDay={handleSelectDayToDetail}
+                onHoverDay={handleHoverDay}
+              />
+            ) : view === 'uv' ? (
+              <UvIndexView forecast={forecast} />
+            ) : null}
+          </div>
         </div>
       </main>
 
@@ -652,6 +909,7 @@ export function App() {
             key={item.id}
             type="button"
             className={`mobile-nav-item ${view === item.id ? 'is-active' : ''}`}
+            aria-current={view === item.id ? 'page' : undefined}
             onClick={() => {
               setHovered(null);
               setView(item.id);
@@ -662,6 +920,28 @@ export function App() {
           </button>
         ))}
       </nav>
+
+      {/* City Search & Favorites Modal */}
+      <CitySearchModal
+        open={searchOpen}
+        activeCity={activeCity}
+        activeCityTempC={forecast?.current.temperature ?? null}
+        favorites={favorites}
+        tempUnit={settings.tempUnit}
+        enableGeolocation={settings.toggles.enableGeolocation}
+        geoLoading={geoLoading}
+        onClose={() => setSearchOpen(false)}
+        onSelectCity={handleSelectCity}
+        onToggleFavorite={handleToggleFavorite}
+        onGeolocate={handleGeolocate}
+      />
+
+      {/* Transient Status Notice */}
+      {notice && (
+        <div className="app-notice" role="status" aria-live="polite">
+          {notice}
+        </div>
+      )}
 
       {/* Shared smart-positioned hover popover */}
       <DayHoverPopover

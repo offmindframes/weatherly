@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { LocateFixed, MapPin, Moon, Search, Sun, X } from 'lucide-react';
+import { BrandMark } from './BrandMark';
 import { searchCities } from '../services/openMeteo';
 import { ONBOARDING_CITIES } from '../store/settings';
 import { City, ThemeMode } from '../types/weather';
@@ -110,7 +111,7 @@ export const CityOnboarding: React.FC<CityOnboardingProps> = ({
 
       <div className="card onboarding-card">
         <div className="onboarding-brand">
-          <img src="./icons/weatherly.svg" alt="" className="brand-icon" />
+          <BrandMark theme={theme} size={36} className="brand-icon" />
           <span className="brand-name">Weatherly</span>
         </div>
 

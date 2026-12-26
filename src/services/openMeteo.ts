@@ -224,6 +224,26 @@ export function coordKey(lat: number, lon: number): string {
   return `${lat.toFixed(4)}_${lon.toFixed(4)}`;
 }
 
+/**
+ * Reads a fresh cached current temperature for a city without issuing any network requests.
+ * Returns null if no unexpired, timezone-current forecast cache exists.
+ */
+export function getCachedForecastTemp(lat: number, lon: number): number | null {
+  const cKey = coordKey(lat, lon);
+  const candidateKeys = [`fc3.${cKey}.p6.u1`, `fc3.${cKey}.p6.u0`];
+  for (const key of candidateKeys) {
+    const cached = readCache<ForecastData>(key, isValidForecastData);
+    if (!cached) continue;
+    const localDateNow = getCurrentDateInTimezone(cached.timezone, cached.utcOffsetSeconds);
+    const cachedDate = cached.current.time.slice(0, 10);
+    if (localDateNow && localDateNow !== cachedDate) continue;
+    if (cached.current.temperature != null && Number.isFinite(cached.current.temperature)) {
+      return cached.current.temperature;
+    }
+  }
+  return null;
+}
+
 async function fetchJson<T>(
   url: string,
   options: { signal?: AbortSignal; force?: boolean } = {}
