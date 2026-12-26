@@ -14,6 +14,7 @@ import {
 import { getMoonPhase } from '../utils/moon';
 import { getUvLevel, roundUvIndex } from '../utils/uv';
 import { describeWmo } from '../utils/wmo';
+import { MoonPhaseIcon } from './MoonPhaseIcon';
 import { WeatherIcon } from './WeatherIcon';
 
 interface DayHoverPopoverProps {
@@ -168,7 +169,7 @@ export const DayHoverPopover: React.FC<DayHoverPopoverProps> = ({
         )}
         {moon && (
           <div className="popover-metric">
-            <span>{moon.emoji}</span>
+            <MoonPhaseIcon phase={moon.phase} size={14} />
             <span>{moon.label}</span>
           </div>
         )}

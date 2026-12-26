@@ -15,6 +15,7 @@ const ARCHIVE_BASE = 'https://archive-api.open-meteo.com/v1/archive';
 
 export const CACHE_TTL = {
   forecast: 10 * 60 * 1000, // 10 min
+  favTemps: 30 * 60 * 1000, // 30 min
   airQuality: 30 * 60 * 1000, // 30 min
   marine: 60 * 60 * 1000, // 1 h
   archive: 7 * 24 * 60 * 60 * 1000, // 7 days
@@ -224,9 +225,43 @@ export function coordKey(lat: number, lon: number): string {
   return `${lat.toFixed(4)}_${lon.toFixed(4)}`;
 }
 
+interface FavTempEntry {
+  temp: number;
+  expiresAt: number;
+}
+
+const FAV_TEMPS_CACHE_KEY = 'favtemps.v1';
+
+function isValidFavTempsMap(value: unknown): value is Record<string, FavTempEntry> {
+  if (!isPlainObject(value)) return false;
+  for (const v of Object.values(value)) {
+    if (
+      !isPlainObject(v) ||
+      typeof v.temp !== 'number' ||
+      !Number.isFinite(v.temp) ||
+      typeof v.expiresAt !== 'number' ||
+      !Number.isFinite(v.expiresAt)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function readFavTempsMap(): Record<string, FavTempEntry> {
+  const cached = readCache<Record<string, FavTempEntry>>(FAV_TEMPS_CACHE_KEY, isValidFavTempsMap);
+  if (!cached) return {};
+  const now = Date.now();
+  const fresh: Record<string, FavTempEntry> = {};
+  for (const [k, entry] of Object.entries(cached)) {
+    if (entry.expiresAt > now) fresh[k] = entry;
+  }
+  return fresh;
+}
+
 /**
  * Reads a fresh cached current temperature for a city without issuing any network requests.
- * Returns null if no unexpired, timezone-current forecast cache exists.
+ * Checks full forecast cache first, then lightweight favorite-temperatures batch cache.
  */
 export function getCachedForecastTemp(lat: number, lon: number): number | null {
   const cKey = coordKey(lat, lon);
@@ -241,7 +276,64 @@ export function getCachedForecastTemp(lat: number, lon: number): number | null {
       return cached.current.temperature;
     }
   }
+  const favEntry = readFavTempsMap()[cKey];
+  if (favEntry && favEntry.expiresAt > Date.now() && Number.isFinite(favEntry.temp)) {
+    return favEntry.temp;
+  }
   return null;
+}
+
+/**
+ * Fetches current temperatures for all favorite cities lacking a fresh cached temperature
+ * in a single lightweight batch Open-Meteo request (cached for 30 minutes).
+ */
+export async function fetchFavoriteTempsBatch(
+  cities: City[],
+  signal?: AbortSignal
+): Promise<Record<string, number>> {
+  const missing: Array<{ key: string; lat: number; lon: number }> = [];
+  const seen = new Set<string>();
+
+  for (const city of cities) {
+    const key = coordKey(city.latitude, city.longitude);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (getCachedForecastTemp(city.latitude, city.longitude) == null) {
+      missing.push({ key, lat: city.latitude, lon: city.longitude });
+    }
+  }
+
+  if (missing.length === 0) return {};
+
+  const params = new URLSearchParams({
+    latitude: missing.map((m) => m.lat.toFixed(4)).join(','),
+    longitude: missing.map((m) => m.lon.toFixed(4)).join(','),
+    current: 'temperature_2m',
+    timezone: 'auto',
+  });
+
+  const raw = await fetchJson<unknown>(`${FORECAST_BASE}?${params.toString()}`, { signal });
+  const list = Array.isArray(raw) ? raw : [raw];
+
+  const now = Date.now();
+  const expiresAt = now + CACHE_TTL.favTemps;
+  const merged = readFavTempsMap();
+  const loaded: Record<string, number> = {};
+
+  for (let i = 0; i < missing.length; i++) {
+    const item = list[i];
+    if (!isPlainObject(item) || !isPlainObject(item.current)) continue;
+    const temp = finiteOrNull(item.current.temperature_2m);
+    if (temp == null) continue;
+    const key = missing[i].key;
+    merged[key] = { temp, expiresAt };
+    loaded[key] = temp;
+  }
+
+  if (Object.keys(loaded).length > 0) {
+    writeCache(FAV_TEMPS_CACHE_KEY, merged, CACHE_TTL.favTemps);
+  }
+  return loaded;
 }
 
 async function fetchJson<T>(

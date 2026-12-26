@@ -1,43 +1,88 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ChevronRight,
+  Droplets,
+  Gauge,
+  Leaf,
+  Sun,
+  Waves,
+  Wind,
+  X,
+} from 'lucide-react';
+import { aqiGradeIndex, WindArrowIcon } from '../components/DayPartCard';
+import { MoonPhaseIcon } from '../components/MoonPhaseIcon';
 import { WeatherIcon } from '../components/WeatherIcon';
 import { AppSettings, UnifiedDay } from '../types/weather';
 import {
+  aqiLabel,
+  formatDayMonthFull,
   formatDayMonthShort,
   formatDaysCountRu,
+  formatDayWithWeekday,
+  formatPercent,
   formatPrecip,
+  formatPressure,
   formatTemp,
+  formatWind,
   parseIsoDate,
   toIsoDate,
+  windDirectionLabel,
 } from '../utils/format';
+import { getMoonPhase } from '../utils/moon';
+import { getUvLevel, roundUvIndex } from '../utils/uv';
+import { describeWmo } from '../utils/wmo';
 
 interface ThirtyDayViewProps {
   allDays: UnifiedDay[];
   todayIso: string;
   settings: AppSettings;
+  isMobile: boolean;
   archiveLoading: boolean;
   archiveError: string | null;
   onSelectForecastDay: (date: string) => void;
+  onOpenMobileDayDetails?: (date: string) => void;
   onHoverDay: (day: UnifiedDay | null, rect: DOMRect | null) => void;
 }
 
 const WEEKDAY_HEADERS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 
+function uvGradeIndex(uv: number): number {
+  const rounded = roundUvIndex(uv);
+  if (rounded <= 2) return 0;
+  if (rounded <= 5) return 1;
+  if (rounded <= 7) return 2;
+  if (rounded <= 10) return 3;
+  return 4;
+}
+
 export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
   allDays,
   todayIso,
   settings,
+  isMobile,
   archiveLoading,
   archiveError,
   onSelectForecastDay,
+  onOpenMobileDayDetails,
   onHoverDay,
 }) => {
+  const [sheetDate, setSheetDate] = useState<string | null>(null);
+  const lastPointerTypeRef = useRef<string>('mouse');
+
   const dayMap = useMemo(() => {
     const m = new Map<string, UnifiedDay>();
     for (const d of allDays) m.set(d.date, d);
     return m;
   }, [allDays]);
 
-  const { calendarWeeks, upcomingTenSet, firstClimateDate, forecastDaysCount } = useMemo(() => {
+  const {
+    calendarWeeks,
+    forecastDateSet,
+    firstClimateDate,
+    forecastDaysCount,
+    forecastLastDate,
+    rangeEndIso,
+  } = useMemo(() => {
     const today = parseIsoDate(todayIso);
     // Start on Monday of the current week
     const dow = today.getDay(); // 0=Sun..6=Sat
@@ -45,9 +90,12 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
     const start = new Date(today);
     start.setDate(today.getDate() + offsetToMonday);
 
-    // End on Sunday covering at least 30 days ahead
-    const end = new Date(today);
-    end.setDate(today.getDate() + 29);
+    // End on Sunday covering 30 days ahead (today + 29)
+    const thirtyEnd = new Date(today);
+    thirtyEnd.setDate(today.getDate() + 29);
+    const endIso = toIsoDate(thirtyEnd);
+
+    const end = new Date(thirtyEnd);
     const endDow = end.getDay();
     const daysToSunday = endDow === 0 ? 0 : 7 - endDow;
     end.setDate(end.getDate() + daysToSunday);
@@ -71,35 +119,112 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
       cursor.setDate(cursor.getDate() + 1);
     }
 
-    const forecastDays = allDays.filter((d) => d.date >= todayIso && d.source === 'forecast');
-    const upcoming = new Set(forecastDays.slice(0, 10).map((d) => d.date));
+    // Match the exact same 16-day forecast window available on Home
+    const forecastDays = allDays
+      .filter((d) => d.date >= todayIso && d.source === 'forecast')
+      .slice(0, 16);
+    const forecastSet = new Set(forecastDays.map((d) => d.date));
+    const lastForecast =
+      forecastDays.length > 0 ? forecastDays[forecastDays.length - 1].date : null;
 
     return {
       calendarWeeks: weeks,
-      upcomingTenSet: upcoming,
+      forecastDateSet: forecastSet,
       firstClimateDate: firstClimate,
       forecastDaysCount: forecastDays.length,
+      forecastLastDate: lastForecast,
+      rangeEndIso: endIso,
     };
   }, [allDays, todayIso, dayMap]);
 
+  const sheetDay = sheetDate ? (dayMap.get(sheetDate) ?? null) : null;
+
+  // Close sheet if city/data changed and date is no longer available
+  useEffect(() => {
+    if (sheetDate && !sheetDay) {
+      setSheetDate(null);
+    }
+  }, [sheetDate, sheetDay]);
+
+  // Dismiss summary sheet on Escape
+  useEffect(() => {
+    if (!sheetDay) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSheetDate(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sheetDay]);
+
+  const handleCellClick = (date: string, day: UnifiedDay | undefined) => {
+    if (!day) return;
+    onHoverDay(null, null);
+    const isForecast = forecastDateSet.has(date);
+    if (isMobile || lastPointerTypeRef.current === 'touch' || !isForecast) {
+      setSheetDate(date);
+      return;
+    }
+    onSelectForecastDay(date);
+  };
+
+  const handleCellHover = (day: UnifiedDay | undefined, el: HTMLElement) => {
+    if (!day || isMobile || sheetDate || lastPointerTypeRef.current === 'touch') return;
+    onHoverDay(day, el.getBoundingClientRect());
+  };
+
+  const handleCellFocus = (day: UnifiedDay | undefined, el: HTMLElement) => {
+    if (!day || isMobile || sheetDate || lastPointerTypeRef.current === 'touch') return;
+    try {
+      if (!el.matches(':focus-visible')) return;
+    } catch {
+      // Fallback for engines without :focus-visible
+    }
+    onHoverDay(day, el.getBoundingClientRect());
+  };
+
+  const { toggles, tempUnit, windUnit, pressureUnit } = settings;
+
+  const sheetIsForecast = sheetDay ? forecastDateSet.has(sheetDay.date) : false;
+  const sheetIsClimate = sheetDay?.source === 'climate-avg';
+  const sheetWmo = sheetDay ? describeWmo(sheetDay.weatherCode) : null;
+  const sheetMoon = sheetDay && toggles.showMoonPhase ? getMoonPhase(sheetDay.date) : null;
+  const sheetUv =
+    sheetDay && toggles.showUvIndex && sheetDay.uvIndexMax != null
+      ? getUvLevel(sheetDay.uvIndexMax)
+      : null;
+  const sheetAqi =
+    sheetDay && toggles.showAirQuality && sheetDay.aqiMax != null
+      ? aqiLabel(sheetDay.aqiMax)
+      : null;
+
   return (
-    <div className="view-stack">
-      <section className="card section-card">
-        <div className="section-header">
-          <div>
-            <h2>Прогноз на 30 дней</h2>
-            <p className="section-sub">
-              {forecastDaysCount > 0
-                ? `${formatDaysCountRu(forecastDaysCount)} — реальный прогноз Open-Meteo, далее — среднее за 10 лет (ERA5 Archive)`
-                : 'Усреднённые данные за 10 лет (ERA5 Archive)'}
-            </p>
-          </div>
+    <div
+      className="view-stack"
+      onPointerDownCapture={(e) => {
+        lastPointerTypeRef.current = e.pointerType || 'mouse';
+      }}
+    >
+      <div className="page-head-row">
+        <h1>30 дней</h1>
+        <span className="page-head-sub">
+          {formatDayMonthShort(todayIso)} — {formatDayMonthShort(rangeEndIso)}
+        </span>
+      </div>
+
+      <section className="card section-card calendar-card">
+        <div className="section-header calendar-header">
           <div className="calendar-legend">
             <span className="legend-chip">
-              <span className="legend-swatch is-forecast" /> Прогноз
+              <span className="legend-swatch is-forecast" />
+              {forecastLastDate
+                ? `Прогноз до ${formatDayMonthShort(forecastLastDate)} (${formatDaysCountRu(forecastDaysCount)})`
+                : 'Прогноз Open-Meteo'}
             </span>
             <span className="legend-chip">
-              <span className="legend-swatch is-climate" /> Среднее за 10 лет
+              <span className="legend-swatch is-climate" /> Среднее за 10 лет (ERA5)
             </span>
           </div>
         </div>
@@ -125,16 +250,11 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
           {calendarWeeks.map((week, wIdx) => {
             const climateStartIdx = week.findIndex((c) => c.date === firstClimateDate);
             const hasClimateStart = climateStartIdx >= 0;
-            const isMixedClimateWeek = hasClimateStart && climateStartIdx > 0;
             return (
               <React.Fragment key={wIdx}>
                 {hasClimateStart && firstClimateDate && (
                   <div className="calendar-divider">
-                    <span>
-                      {isMixedClimateWeek
-                        ? `С ${formatDayMonthShort(firstClimateDate)} — усреднённые данные за 10 лет`
-                        : 'Усреднённые данные за 10 лет'}
-                    </span>
+                    <span>С {formatDayMonthShort(firstClimateDate)} — среднее за 10 лет</span>
                   </div>
                 )}
                 <div className="calendar-week">
@@ -142,66 +262,97 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
                     const isPast = date < todayIso;
                     const isToday = date === todayIso;
                     const isClimate = day?.source === 'climate-avg';
-                    const isClickable = upcomingTenSet.has(date) && settings.toggles.homeDayCards;
+                    const isBoundary = Boolean(firstClimateDate && date === firstClimateDate);
+                    const isForecast = forecastDateSet.has(date);
+                    const isSelected = sheetDate === date;
                     const isWeekend = dIdx >= 5;
                     const dateNum = Number(date.slice(8, 10));
-                    const labelFull = dateNum === 1 ? formatDayMonthShort(date) : String(dateNum);
-                    const labelShort = String(dateNum);
+                    const dateLabel =
+                      dateNum === 1 ? formatDayMonthShort(date) : String(dateNum);
                     const showArchiveSkeleton = archiveLoading && !day && !isPast;
-                    const precipText =
-                      day && settings.toggles.showPrecipitation && day.precipitationSum != null && day.precipitationSum >= 0.2
-                        ? formatPrecip(day.precipitationSum)
-                        : null;
-                    const precipNum = precipText ? precipText.replace(/\s*мм$/, '') : null;
+
+                    // Desktop precipitation hint inside cell (hidden on mobile via both render & CSS)
+                    let desktopPrecipLabel: string | null = null;
+                    if (!isMobile && day && toggles.showPrecipitation) {
+                      if (isClimate) {
+                        if (day.precipitationSum != null && day.precipitationSum >= 0.2) {
+                          desktopPrecipLabel = formatPrecip(day.precipitationSum);
+                        }
+                      } else if (
+                        day.precipitationProbability != null &&
+                        Number.isFinite(day.precipitationProbability) &&
+                        day.precipitationProbability > 0
+                      ) {
+                        desktopPrecipLabel = `${Math.round(day.precipitationProbability)}%`;
+                      } else if (day.precipitationSum != null && day.precipitationSum >= 0.2) {
+                        desktopPrecipLabel = formatPrecip(day.precipitationSum);
+                      }
+                    }
+
+                    const sourceLabel = isClimate
+                      ? 'среднее за 10 лет'
+                      : isForecast
+                        ? 'прогноз'
+                        : 'прошедший день';
+                    const cellAriaLabel = day
+                      ? `${isToday ? 'Сегодня, ' : ''}${formatDayMonthFull(date)}, ${sourceLabel}, днём ${formatTemp(day.dayTemp, tempUnit)}, ночью ${formatTemp(day.nightTemp, tempUnit)}`
+                      : `${formatDayMonthFull(date)}, нет данных`;
 
                     return (
                       <button
                         key={date}
                         type="button"
                         disabled={!day}
+                        aria-label={cellAriaLabel}
+                        aria-current={isToday ? 'date' : undefined}
+                        aria-pressed={isSelected}
                         className={[
                           'calendar-cell',
                           isPast ? 'is-past' : '',
                           isToday ? 'is-today' : '',
                           isClimate ? 'is-climate' : '',
-                          isClickable ? 'is-clickable' : '',
+                          isBoundary ? 'is-boundary' : '',
+                          isForecast ? 'is-forecast' : '',
+                          day ? 'is-clickable' : '',
+                          isSelected ? 'is-selected' : '',
                           showArchiveSkeleton ? 'is-skeleton' : '',
                         ]
                           .filter(Boolean)
                           .join(' ')}
-                        onClick={() => isClickable && onSelectForecastDay(date)}
-                        onMouseEnter={(e) => day && onHoverDay(day, e.currentTarget.getBoundingClientRect())}
+                        onClick={() => handleCellClick(date, day)}
+                        onMouseEnter={(e) => handleCellHover(day, e.currentTarget)}
                         onMouseLeave={() => onHoverDay(null, null)}
+                        onFocus={(e) => handleCellFocus(day, e.currentTarget)}
+                        onBlur={() => onHoverDay(null, null)}
                       >
                         <div className="cal-cell-top">
-                          <span className={`cal-date ${isWeekend ? 'is-weekend' : ''}`}>
-                            {isToday ? (
-                              <>
-                                <span className="cal-today-full">Сегодня</span>
-                                <span className="cal-today-short">Сег.</span>
-                              </>
-                            ) : dateNum === 1 ? (
-                              <>
-                                <span className="cal-month-full">{labelFull}</span>
-                                <span className="cal-month-short">{labelShort}</span>
-                              </>
-                            ) : (
-                              labelFull
-                            )}
+                          <span className={`cal-date ${isWeekend && !isToday ? 'is-weekend' : ''}`}>
+                            {dateLabel}
                           </span>
-                          {isClimate && <span className="cal-climate-tag">ср.</span>}
+                          {!isMobile && day && (
+                            <WeatherIcon code={day.weatherCode} isDay size={26} />
+                          )}
                         </div>
+
                         {day ? (
                           <div className="cal-cell-main">
-                            <WeatherIcon code={day.weatherCode} isDay size={26} />
-                            <div className="cal-temps">
-                              <span className="day-temp">{formatTemp(day.dayTemp, settings.tempUnit)}</span>
-                              <span className="night-temp">{formatTemp(day.nightTemp, settings.tempUnit)}</span>
+                            {isMobile && <WeatherIcon code={day.weatherCode} isDay size={22} />}
+                            <div className="cal-temps tabular">
+                              <span className="day-temp">
+                                {formatTemp(day.dayTemp, tempUnit)}
+                              </span>
+                              <span className="night-temp">
+                                {formatTemp(day.nightTemp, tempUnit)}
+                              </span>
                             </div>
-                            {precipNum && (
-                              <div className="cal-precip" title={precipText ?? undefined}>
-                                {precipNum}
-                                <span className="cal-precip-unit"> мм</span>
+                            {!isMobile && (desktopPrecipLabel || isClimate) && (
+                              <div className="cal-cell-foot">
+                                {desktopPrecipLabel ? (
+                                  <span className="cal-precip">{desktopPrecipLabel}</span>
+                                ) : (
+                                  <span />
+                                )}
+                                {isClimate && <span className="cal-climate-tag">ср.</span>}
                               </div>
                             )}
                           </div>
@@ -222,6 +373,197 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
           })}
         </div>
       </section>
+
+      {/* Bottom Summary Sheet (mobile tap on any day, desktop click on archive/past day) */}
+      {sheetDay && (
+        <div
+          className="modal-shade"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSheetDate(null);
+          }}
+        >
+          <section
+            className="modal-sheet cal-sheet"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="cal-sheet-title"
+          >
+            <div className="modal-header">
+              <h2 id="cal-sheet-title">
+                {sheetIsForecast
+                  ? 'Прогноз на день'
+                  : sheetIsClimate
+                    ? 'Средние показатели'
+                    : 'Прошедший день'}
+              </h2>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setSheetDate(null)}
+                aria-label="Закрыть"
+                title="Закрыть"
+              >
+                <X size={19} />
+              </button>
+            </div>
+
+            <div className="cal-sheet-date-row">
+              <strong className={sheetDay.isWeekend || sheetDay.isToday ? 'is-weekend' : undefined}>
+                {sheetDay.isToday ? 'Сегодня, ' : ''}
+                {formatDayWithWeekday(sheetDay.date)}
+              </strong>
+              {sheetIsClimate && (
+                <span className="cal-sheet-badge">
+                  Ср. за {sheetDay.yearsSampled ?? 10} лет
+                </span>
+              )}
+              {sheetDay.source === 'past' && <span className="cal-sheet-badge">Факт</span>}
+            </div>
+
+            {sheetIsClimate && (
+              <p className="cal-sheet-note">
+                Климатическое среднее по архиву ERA5 за {sheetDay.yearsSampled ?? 10} лет — это
+                статистика прошлых лет, а не точный прогноз.
+              </p>
+            )}
+
+            <div className="cal-sheet-brief">
+              <WeatherIcon code={sheetDay.weatherCode} isDay size={46} />
+              <div className="cal-sheet-brief-info">
+                <div className="cal-sheet-temps tabular">
+                  <strong className="cal-sheet-day-temp">
+                    {formatTemp(sheetDay.dayTemp, tempUnit)}
+                  </strong>
+                  <span className="cal-sheet-night-temp">
+                    {formatTemp(sheetDay.nightTemp, tempUnit)}
+                  </span>
+                </div>
+                {toggles.showDescription && sheetWmo && (
+                  <div className="cal-sheet-desc">{sheetWmo.label}</div>
+                )}
+                {toggles.showFeelsLike && !sheetIsClimate && sheetDay.apparentDay != null && (
+                  <div className="cal-sheet-feels">
+                    Ощущается как {formatTemp(sheetDay.apparentDay, tempUnit)}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="cal-sheet-stats">
+              {toggles.showPressure && sheetDay.pressureMsl != null && (
+                <div className="cal-sheet-stat">
+                  <Gauge size={16} aria-hidden="true" />
+                  <span className="tabular">
+                    {formatPressure(sheetDay.pressureMsl, pressureUnit)}
+                  </span>
+                </div>
+              )}
+
+              {toggles.showHumidity && sheetDay.humidity != null && (
+                <div className="cal-sheet-stat">
+                  <Droplets size={16} aria-hidden="true" />
+                  <span className="tabular">{formatPercent(sheetDay.humidity)}</span>
+                </div>
+              )}
+
+              {toggles.showWind && sheetDay.windSpeed != null && (
+                <div className="cal-sheet-stat">
+                  <Wind size={16} aria-hidden="true" />
+                  <span className="cal-sheet-wind tabular">
+                    {formatWind(sheetDay.windSpeed, windUnit)}
+                    {sheetDay.windDirection != null && (
+                      <>
+                        <WindArrowIcon direction={sheetDay.windDirection} />
+                        <span>{windDirectionLabel(sheetDay.windDirection)}</span>
+                      </>
+                    )}
+                    {toggles.showWindGusts &&
+                    sheetDay.windGusts != null &&
+                    sheetDay.windGusts > sheetDay.windSpeed
+                      ? ` · ↑${formatWind(sheetDay.windGusts, windUnit)}`
+                      : ''}
+                  </span>
+                </div>
+              )}
+
+              {toggles.showPrecipitation &&
+                (sheetDay.precipitationSum != null ||
+                  sheetDay.precipitationProbability != null) && (
+                  <div className="cal-sheet-stat">
+                    <Droplets size={16} className="accent-blue" aria-hidden="true" />
+                    <span className="tabular">
+                      {sheetDay.precipitationSum != null
+                        ? formatPrecip(sheetDay.precipitationSum)
+                        : '—'}
+                      {!sheetIsClimate &&
+                      sheetDay.precipitationProbability != null &&
+                      sheetDay.precipitationProbability > 0
+                        ? ` · ${Math.round(sheetDay.precipitationProbability)}%`
+                        : ''}
+                    </span>
+                  </div>
+                )}
+
+              {toggles.showWaterTemp && sheetDay.waterTemp != null && (
+                <div className="cal-sheet-stat">
+                  <Waves size={16} className="accent-blue" aria-hidden="true" />
+                  <span className="tabular">Вода {formatTemp(sheetDay.waterTemp, tempUnit)}</span>
+                </div>
+              )}
+
+              {sheetUv && sheetDay.uvIndexMax != null && (
+                <div className="cal-sheet-stat">
+                  <Sun size={16} aria-hidden="true" />
+                  <span className="tabular">
+                    УФ{' '}
+                    <b className={`grade grade-${uvGradeIndex(sheetDay.uvIndexMax)}`}>
+                      {roundUvIndex(sheetDay.uvIndexMax)} · {sheetUv.shortLabel}
+                    </b>
+                  </span>
+                </div>
+              )}
+
+              {sheetAqi && sheetDay.aqiMax != null && (
+                <div className="cal-sheet-stat">
+                  <Leaf size={16} aria-hidden="true" />
+                  <span className="tabular">
+                    AQI{' '}
+                    <b className={`grade grade-${aqiGradeIndex(sheetDay.aqiMax)}`}>
+                      {Math.round(sheetDay.aqiMax)} · {sheetAqi.label}
+                    </b>
+                  </span>
+                </div>
+              )}
+
+              {sheetMoon && (
+                <div className="cal-sheet-stat">
+                  <MoonPhaseIcon phase={sheetMoon.phase} size={15} />
+                  <span>{sheetMoon.label}</span>
+                </div>
+              )}
+            </div>
+
+            {sheetIsForecast && (
+              <button
+                type="button"
+                className="modal-primary-btn cal-sheet-action"
+                onClick={() => {
+                  const targetDate = sheetDay.date;
+                  setSheetDate(null);
+                  if (isMobile && onOpenMobileDayDetails) {
+                    onOpenMobileDayDetails(targetDate);
+                  } else {
+                    onSelectForecastDay(targetDate);
+                  }
+                }}
+              >
+                <span>{isMobile ? 'Подробнее' : 'К прогнозу на главной'}</span>
+                <ChevronRight size={18} />
+              </button>
+            )}
+          </section>
+        </div>
+      )}
     </div>
   );
 };

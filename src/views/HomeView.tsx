@@ -53,6 +53,7 @@ interface HomeViewProps {
   today: UnifiedDay | undefined;
   settings: AppSettings;
   isMobile: boolean;
+  singleDayDate?: string | null;
   focusedDate: string | null;
   returnHighlightDate?: string | null;
   focusSeq: number;
@@ -114,8 +115,29 @@ function capitalize(str: string): string {
 }
 
 /**
- * Builds an honest weather hint strictly from real current + hourly Open-Meteo data
- * without fabricated minute-level precision.
+ * Computes the minute difference between two local-timezone ISO timestamps ("YYYY-MM-DDTHH:MM").
+ */
+function minutesBetweenLocalIso(fromIso: string, toIso: string): number | null {
+  const m1 = fromIso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  const m2 = toIso.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  if (!m1 || !m2) return null;
+  const t1 = Date.UTC(+m1[1], +m1[2] - 1, +m1[3], +m1[4], +m1[5]);
+  const t2 = Date.UTC(+m2[1], +m2[2] - 1, +m2[3], +m2[4], +m2[5]);
+  return Math.round((t2 - t1) / 60_000);
+}
+
+function formatSoonDurationRu(diffMin: number): string {
+  const mins = Math.max(15, Math.round(diffMin / 5) * 5);
+  if (mins < 60) return `через ~${mins} мин`;
+  if (mins === 60) return 'примерно через час';
+  if (mins === 120) return 'примерно через 2 часа';
+  const h = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return `через ~${h} ч ${rem} мин`;
+}
+
+/**
+ * Builds an honest weather hint strictly from real current + hourly Open-Meteo data.
  */
 function buildWeatherHint(
   forecast: ForecastData,
@@ -136,6 +158,10 @@ function buildWeatherHint(
     const noun = precipNoun(cur.weatherCode);
     const dryIdx = horizon.findIndex((h, idx) => idx >= 1 && !isWetPoint(h.weatherCode, h.precipitation));
     if (dryIdx >= 1) {
+      const diffMin = minutesBetweenLocalIso(cur.time, horizon[dryIdx].time);
+      if (diffMin != null && diffMin > 0 && diffMin <= 120) {
+        return `${capitalize(formatSoonDurationRu(diffMin))} ${noun.subject} ${noun.verbStop}`;
+      }
       const stopTime = formatHourFromIso(horizon[dryIdx].time);
       return `К ${stopTime} ${noun.subject} ${noun.verbStop}`;
     }
@@ -146,13 +172,11 @@ function buildWeatherHint(
   const wetIdx = horizon.findIndex((h, idx) => idx >= 1 && isWetPoint(h.weatherCode, h.precipitation));
   if (wetIdx >= 1) {
     const noun = precipNoun(horizon[wetIdx].weatherCode);
+    const diffMin = minutesBetweenLocalIso(cur.time, horizon[wetIdx].time);
+    if (diffMin != null && diffMin > 0 && diffMin <= 120) {
+      return `${capitalize(formatSoonDurationRu(diffMin))} ${noun.verbStart} ${noun.subject}`;
+    }
     const startTime = formatHourFromIso(horizon[wetIdx].time);
-    if (wetIdx === 1) {
-      return `В ближайший час ${noun.verbStart} ${noun.subject}`;
-    }
-    if (wetIdx === 2) {
-      return `Около ${startTime} ${noun.verbStart} ${noun.subject}`;
-    }
     return `После ${startTime} ${noun.verbStart} ${noun.subject}`;
   }
 
@@ -198,6 +222,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   today,
   settings,
   isMobile,
+  singleDayDate = null,
   focusedDate,
   returnHighlightDate = null,
   focusSeq,
@@ -216,6 +241,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
   // Split 10-day temperature chart from 16-day forecast cards feed
   const chartDays = useMemo(() => upcomingDays.slice(0, 10), [upcomingDays]);
   const cardDays = useMemo(() => upcomingDays.slice(0, 16), [upcomingDays]);
+  const visibleCardDays = useMemo(() => {
+    if (toggles.homeDayCards) return cardDays;
+    if (!singleDayDate) return [];
+    const match = cardDays.find((d) => d.date === singleDayDate);
+    return match ? [match] : [];
+  }, [toggles.homeDayCards, cardDays, singleDayDate]);
   const hourlyScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -639,10 +670,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </section>
       )}
 
-      {/* 16-day detailed cards feed (compact tappable cards on mobile, full tables on desktop) */}
-      {toggles.homeDayCards && cardDays.length > 0 && (
+      {/* 16-day detailed cards feed (or single selected card when feed is off) */}
+      {visibleCardDays.length > 0 && (
         <div className="day-cards-list">
-          {cardDays.map((day) => (
+          {visibleCardDays.map((day) => (
             <DayPartCard
               key={day.date}
               domId={`day-card-${day.date}`}

@@ -11,6 +11,7 @@ export interface UvLevelInfo {
   label: string;
   shortLabel: string;
   color: string;
+  tone: string;
   gradientStart: string;
   gradientEnd: string;
   barColor: string;
@@ -25,9 +26,10 @@ export const UV_LEVELS: UvLevelInfo[] = [
     label: 'Низкий',
     shortLabel: 'Низкий',
     color: '#34c759',
+    tone: '#83e1b4',
     gradientStart: '#1f5c35',
     gradientEnd: '#143321',
-    barColor: '#40c463',
+    barColor: '#83e1b4',
     advice: 'Защита не требуется — можно спокойно гулять на улице.',
     protections: [{ id: 'glasses', label: 'Очки на ярком солнце' }],
   },
@@ -37,9 +39,10 @@ export const UV_LEVELS: UvLevelInfo[] = [
     label: 'Умеренный',
     shortLabel: 'Умерен.',
     color: '#f5b82e',
+    tone: '#ffcf75',
     gradientStart: '#6f5112',
     gradientEnd: '#35260b',
-    barColor: '#f5b82e',
+    barColor: '#ffcf75',
     advice: 'Днём лучше держаться в тени и пользоваться кремом SPF 30.',
     protections: [
       { id: 'spf', label: 'SPF 30+' },
@@ -53,9 +56,10 @@ export const UV_LEVELS: UvLevelInfo[] = [
     label: 'Высокий',
     shortLabel: 'Высокий',
     color: '#ff8a2a',
+    tone: '#ffac75',
     gradientStart: '#7d3a0e',
     gradientEnd: '#3b1c0a',
-    barColor: '#ff8a2a',
+    barColor: '#ffac75',
     advice: 'Обязательны SPF 30–50, очки и кепка. Избегайте прямого солнца с 11:00 до 16:00.',
     protections: [
       { id: 'spf', label: 'SPF 30–50' },
@@ -70,9 +74,10 @@ export const UV_LEVELS: UvLevelInfo[] = [
     label: 'Очень высокий',
     shortLabel: 'Оч. выс.',
     color: '#ff4d4f',
+    tone: '#ff888b',
     gradientStart: '#851e27',
     gradientEnd: '#3a1116',
-    barColor: '#ff5252',
+    barColor: '#ff888b',
     advice: 'Высокий риск ожога за 15–25 минут. Нужна максимальная защита и тень.',
     protections: [
       { id: 'spf', label: 'SPF 50+' },
@@ -88,9 +93,10 @@ export const UV_LEVELS: UvLevelInfo[] = [
     label: 'Экстремальный',
     shortLabel: 'Экстрем.',
     color: '#b066ff',
+    tone: '#c2aaff',
     gradientStart: '#4c207a',
     gradientEnd: '#211036',
-    barColor: '#b066ff',
+    barColor: '#c2aaff',
     advice: 'Опасно находиться под прямым солнцем — лучше остаться в помещении днём.',
     protections: [
       { id: 'shade', label: 'Остаться в помещении' },
