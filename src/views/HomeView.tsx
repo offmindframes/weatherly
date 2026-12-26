@@ -16,6 +16,8 @@ import { MiniMapCard } from '../components/MiniMapCard';
 import { MoonPhaseIcon } from '../components/MoonPhaseIcon';
 import { TenDayChart } from '../components/TenDayChart';
 import { WeatherIcon } from '../components/WeatherIcon';
+import { fmt, t } from '../i18n';
+import { isDistrictScriptCompatible } from '../services/reverseGeocode';
 import {
   AirQualityData,
   AppSettings,
@@ -86,28 +88,15 @@ function precipNoun(code: number | null | undefined): {
   verbStop: string;
   verbStart: string;
 } {
-  if (code === 95 || code === 96 || code === 99) {
-    return { subject: 'гроза', verbStop: 'стихнет', verbStart: 'ожидается' };
-  }
-  if (code === 75 || code === 86) {
-    return { subject: 'сильный снег', verbStop: 'ослабеет', verbStart: 'ожидается' };
-  }
-  if (code === 71 || code === 73 || code === 77 || code === 85) {
-    return { subject: 'снег', verbStop: 'прекратится', verbStart: 'ожидается' };
-  }
-  if (code === 56 || code === 57 || code === 66 || code === 67) {
-    return { subject: 'ледяной дождь', verbStop: 'прекратится', verbStart: 'ожидается' };
-  }
-  if (code === 51 || code === 53 || code === 55) {
-    return { subject: 'морось', verbStop: 'закончится', verbStart: 'ожидается' };
-  }
-  if (code === 65 || code === 81 || code === 82) {
-    return { subject: 'ливень', verbStop: 'ослабеет', verbStart: 'ожидается' };
-  }
-  if (code === 61 || code === 63 || code === 80) {
-    return { subject: 'дождь', verbStop: 'прекратится', verbStart: 'ожидается' };
-  }
-  return { subject: 'осадки', verbStop: 'прекратятся', verbStart: 'ожидаются' };
+  const n = t.home.hints.precipNouns;
+  if (code === 95 || code === 96 || code === 99) return n.thunder;
+  if (code === 75 || code === 86) return n.heavySnow;
+  if (code === 71 || code === 73 || code === 77 || code === 85) return n.snow;
+  if (code === 56 || code === 57 || code === 66 || code === 67) return n.freezingRain;
+  if (code === 51 || code === 53 || code === 55) return n.drizzle;
+  if (code === 65 || code === 81 || code === 82) return n.heavyRain;
+  if (code === 61 || code === 63 || code === 80) return n.rain;
+  return n.generic;
 }
 
 function capitalize(str: string): string {
@@ -128,12 +117,12 @@ function minutesBetweenLocalIso(fromIso: string, toIso: string): number | null {
 
 function formatSoonDurationRu(diffMin: number): string {
   const mins = Math.max(15, Math.round(diffMin / 5) * 5);
-  if (mins < 60) return `через ~${mins} мин`;
-  if (mins === 60) return 'примерно через час';
-  if (mins === 120) return 'примерно через 2 часа';
+  if (mins < 60) return fmt(t.home.hints.soonMinutes, { mins });
+  if (mins === 60) return t.home.hints.soonOneHour;
+  if (mins === 120) return t.home.hints.soonTwoHours;
   const h = Math.floor(mins / 60);
   const rem = mins % 60;
-  return `через ~${h} ч ${rem} мин`;
+  return fmt(t.home.hints.soonHoursMin, { h, rem });
 }
 
 /**
@@ -160,12 +149,24 @@ function buildWeatherHint(
     if (dryIdx >= 1) {
       const diffMin = minutesBetweenLocalIso(cur.time, horizon[dryIdx].time);
       if (diffMin != null && diffMin > 0 && diffMin <= 120) {
-        return `${capitalize(formatSoonDurationRu(diffMin))} ${noun.subject} ${noun.verbStop}`;
+        return capitalize(
+          fmt(t.home.hints.stopSoon, {
+            when: formatSoonDurationRu(diffMin),
+            subject: noun.subject,
+            verbStop: noun.verbStop,
+          })
+        );
       }
       const stopTime = formatHourFromIso(horizon[dryIdx].time);
-      return `К ${stopTime} ${noun.subject} ${noun.verbStop}`;
+      return capitalize(
+        fmt(t.home.hints.stopAt, {
+          time: stopTime,
+          subject: noun.subject,
+          verbStop: noun.verbStop,
+        })
+      );
     }
-    return `${capitalize(noun.subject)} сохранится ближайшие часы`;
+    return capitalize(fmt(t.home.hints.continuesHours, { subject: noun.subject }));
   }
 
   // Check for upcoming precipitation within next 12 hours
@@ -174,10 +175,22 @@ function buildWeatherHint(
     const noun = precipNoun(horizon[wetIdx].weatherCode);
     const diffMin = minutesBetweenLocalIso(cur.time, horizon[wetIdx].time);
     if (diffMin != null && diffMin > 0 && diffMin <= 120) {
-      return `${capitalize(formatSoonDurationRu(diffMin))} ${noun.verbStart} ${noun.subject}`;
+      return capitalize(
+        fmt(t.home.hints.startSoon, {
+          when: formatSoonDurationRu(diffMin),
+          verbStart: noun.verbStart,
+          subject: noun.subject,
+        })
+      );
     }
     const startTime = formatHourFromIso(horizon[wetIdx].time);
-    return `После ${startTime} ${noun.verbStart} ${noun.subject}`;
+    return capitalize(
+      fmt(t.home.hints.startAfter, {
+        time: startTime,
+        verbStart: noun.verbStart,
+        subject: noun.subject,
+      })
+    );
   }
 
   // Fog clearing hint
@@ -186,9 +199,9 @@ function buildWeatherHint(
       (h, idx) => idx >= 1 && h.weatherCode != null && h.weatherCode !== 45 && h.weatherCode !== 48
     );
     if (clearIdx >= 1) {
-      return `К ${formatHourFromIso(horizon[clearIdx].time)} туман рассеется`;
+      return fmt(t.home.hints.fogClearsAt, { time: formatHourFromIso(horizon[clearIdx].time) });
     }
-    return 'Туман сохранится ближайшие часы';
+    return t.home.hints.fogContinues;
   }
 
   // Night cooling hint when clear/dry and temperature drops noticeably
@@ -200,17 +213,17 @@ function buildWeatherHint(
     if (temps.length > 0) {
       const minT = Math.min(...temps);
       if (cur.temperature - minT >= 3) {
-        return `К утру похолодает до ${formatTemp(minT, tempUnit)}`;
+        return fmt(t.home.hints.nightCooling, { temp: formatTemp(minT, tempUnit) });
       }
     }
   }
 
   // Daytime dry hint up to sunset if sunset is still ahead
   if (cur.isDay && today?.sunset && today.sunset > cur.time) {
-    return 'До заката без осадков';
+    return t.home.hints.dryUntilSunset;
   }
 
-  return 'Ближайшие часы без осадков';
+  return t.home.hints.dryNextHours;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
@@ -292,7 +305,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const weatherHint = useMemo(
     () => buildWeatherHint(forecast, nextHours, today, tempUnit),
-    [forecast, nextHours, today, tempUnit]
+    [forecast, nextHours, today, tempUnit, settings.language]
   );
 
   const showMiniMap = toggles.homeMiniMap && toggles.tabMap;
@@ -331,19 +344,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <article className="wellness-card metric-tone-lavender">
           <div className="wellness-label">
             <Wind size={17} aria-hidden="true" />
-            <span>Ветер</span>
+            <span>{t.home.windTitle}</span>
           </div>
           <div className="wellness-value tabular">
             <span>{formatWind(cur.windSpeed, windUnit)}</span>
             {cur.windDirection != null && <WindArrowIcon direction={cur.windDirection} />}
           </div>
           <div className="wellness-foot">
-            {cur.windDirection != null ? windDirectionLabel(cur.windDirection) : 'Направление —'}
+            {cur.windDirection != null ? windDirectionLabel(cur.windDirection) : t.home.windDirEmpty}
             {toggles.showWindGusts &&
             cur.windGusts != null &&
             cur.windSpeed != null &&
             cur.windGusts > cur.windSpeed
-              ? ` · до ${formatWind(cur.windGusts, windUnit)}`
+              ? fmt(t.home.windGustsUpTo, { gust: formatWind(cur.windGusts, windUnit) })
               : ''}
           </div>
         </article>
@@ -358,11 +371,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <article className="wellness-card metric-tone-surface">
           <div className="wellness-label">
             <Droplets size={17} aria-hidden="true" />
-            <span>Влажность</span>
+            <span>{t.home.humidityTitle}</span>
           </div>
           <div className="wellness-value tabular">{formatPercent(cur.humidity)}</div>
           <div className="wellness-foot">
-            {cur.cloudCover != null ? `Облачность ${formatPercent(cur.cloudCover)}` : 'Облачность —'}
+            {cur.cloudCover != null
+              ? fmt(t.home.cloudCover, { value: formatPercent(cur.cloudCover) })
+              : t.home.cloudCoverEmpty}
           </div>
         </article>
       ),
@@ -376,19 +391,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <article className="wellness-card metric-tone-lavender">
           <div className="wellness-label">
             <Gauge size={17} aria-hidden="true" />
-            <span>Давление</span>
+            <span>{t.home.pressureTitle}</span>
           </div>
           <div className="wellness-value tabular">
             {formatPressure(cur.pressureMsl, pressureUnit)}
           </div>
           <div className="wellness-foot">
             {cur.pressureMsl == null
-              ? 'Нет данных'
+              ? t.common.noData
               : cur.pressureMsl < 1005
-                ? 'Пониженное'
+                ? t.home.pressureLow
                 : cur.pressureMsl > 1022
-                  ? 'Повышенное'
-                  : 'В норме'}
+                  ? t.home.pressureHigh
+                  : t.home.pressureNormal}
           </div>
         </article>
       ),
@@ -402,7 +417,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <article className="wellness-card metric-tone-apricot">
           <div className="wellness-label">
             <Sunrise size={17} aria-hidden="true" />
-            <span>Световой день</span>
+            <span>{t.home.daylightTitle}</span>
           </div>
           <div className="wellness-value tabular">{formatDuration(today.daylightDuration)}</div>
           <div className="wellness-foot tabular">
@@ -420,15 +435,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
       <>
         <div className="wellness-label">
           <Sun size={17} aria-hidden="true" />
-          <span>УФ-индекс</span>
+          <span>{t.home.uvTitle}</span>
         </div>
         <div className="wellness-value tabular">
           <span>{cur.uvIndex != null ? roundUvIndex(cur.uvIndex) : '—'}</span>
           {todayUvMax != null && (
-            <span className="wellness-sub">· макс. {roundUvIndex(todayUvMax)}</span>
+            <span className="wellness-sub">
+              {fmt(t.home.uvMaxShort, { value: roundUvIndex(todayUvMax) })}
+            </span>
           )}
         </div>
-        <div className="wellness-foot">{level ? level.label : 'Нет данных'}</div>
+        <div className="wellness-foot">{level ? level.label : t.common.noData}</div>
         {uvInteractive && (
           <span className="wellness-chevron" aria-hidden="true">
             <ChevronRight size={17} />
@@ -462,7 +479,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <article className="wellness-card metric-tone-surface">
           <div className="wellness-label">
             <Leaf size={17} aria-hidden="true" />
-            <span>Воздух</span>
+            <span>{t.home.airTitle}</span>
           </div>
           <div className="wellness-value tabular">
             <span className={`grade grade-${grade}`}>{Math.round(airQuality.currentAqi)}</span>
@@ -484,12 +501,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <article className="wellness-card metric-tone-lavender">
           <div className="wellness-label">
             <Waves size={17} aria-hidden="true" />
-            <span>Вода</span>
+            <span>{t.home.waterTitle}</span>
           </div>
           <div className="wellness-value tabular">
             {formatTemp(marine.currentWaterTemp, tempUnit)}
           </div>
-          <div className="wellness-foot">Поверхность водоёма</div>
+          <div className="wellness-foot">{t.home.waterSubtitle}</div>
         </article>
       ),
     });
@@ -503,7 +520,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <article className="wellness-card metric-tone-peach">
           <div className="wellness-label">
             <MoonPhaseIcon phase={moon.phase} size={17} />
-            <span>Фаза луны</span>
+            <span>{t.home.moonTitle}</span>
           </div>
           <div className="wellness-value tabular">{moon.illumination}%</div>
           <div className="wellness-foot">{moon.label}</div>
@@ -513,7 +530,12 @@ export const HomeView: React.FC<HomeViewProps> = ({
   }
 
   const miniMapNode = showMiniMap ? (
-    <MiniMapCard city={city} theme={settings.theme} onOpenMap={onOpenMap} />
+    <MiniMapCard
+      city={city}
+      theme={settings.theme}
+      language={settings.language}
+      onOpenMap={onOpenMap}
+    />
   ) : null;
 
   return (
@@ -527,6 +549,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="hero-place">
           <h1>{city.name}</h1>
           <small>
+            {city.district && isDistrictScriptCompatible(city.name, city.district)
+              ? `${city.district} · `
+              : ''}
             {formatDayMonthFull(todayIso)} · {formatHourFromIso(cur.time)}
           </small>
         </div>
@@ -537,7 +562,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
           {toggles.showDescription && <strong className="hero-cond">{wmo.label}</strong>}
           {toggles.showFeelsLike && cur.apparentTemperature != null && (
             <span className="hero-feels">
-              Ощущается как {formatTemp(cur.apparentTemperature, tempUnit)}
+              {fmt(t.home.feelsLike, { temp: formatTemp(cur.apparentTemperature, tempUnit) })}
             </span>
           )}
         </div>
@@ -567,16 +592,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       {/* Hourly Strip Card (up to 24 hours, non-interactive tiles) */}
       {showHourly && (
-        <section className="card hourly-card" aria-label="Почасовой прогноз">
+        <section className="card hourly-card" aria-label={t.home.hourlyAria}>
           <div className="card-heading">
-            <h2>По часам</h2>
+            <h2>{t.home.hourlyTitle}</h2>
             <div className="hourly-arrows">
               <button
                 type="button"
                 className="heading-icon-btn"
                 onClick={() => scrollHourly(-1)}
-                aria-label="Раньше"
-                title="Раньше"
+                aria-label={t.home.hourlyEarlier}
+                title={t.home.hourlyEarlier}
               >
                 <ChevronLeft size={18} />
               </button>
@@ -584,8 +609,8 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 type="button"
                 className="heading-icon-btn"
                 onClick={() => scrollHourly(1)}
-                aria-label="Позже"
-                title="Позже"
+                aria-label={t.home.hourlyLater}
+                title={t.home.hourlyLater}
               >
                 <ChevronRight size={18} />
               </button>
@@ -609,7 +634,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                     aria-current={isNow ? 'time' : undefined}
                   >
                     <small className="hourly-time">
-                      {isNow ? 'Сейчас' : formatHourFromIso(h.time)}
+                      {isNow ? t.common.now : formatHourFromIso(h.time)}
                     </small>
                     <WeatherIcon code={hourCode} isDay={hourIsDay} size={39} />
                     <b className="hourly-temp tabular">{formatTemp(hourTemp, tempUnit)}</b>
@@ -635,10 +660,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {toggles.homeWellness && wellnessCards.length > 0 && (
         <section className="section-block">
           <div className="section-header">
-            <h2>Погода и самочувствие</h2>
+            <h2>{t.home.wellnessTitle}</h2>
             {toggles.tabUv && toggles.showUvIndex && hideUvCard && uvForLowCheck != null && (
               <button type="button" className="text-link" onClick={() => onNavigate('uv')}>
-                УФ сейчас низкий ({roundUvIndex(uvForLowCheck)}) →
+                {fmt(t.home.uvLowLink, { uv: roundUvIndex(uvForLowCheck) })}
               </button>
             )}
           </div>
@@ -654,10 +679,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
       {toggles.homeTenDayChart && chartDays.length > 0 && (
         <section className="card section-card ten-day-card">
           <div className="section-header ten-day-header">
-            <h2>На 10 дней</h2>
+            <h2>{t.home.tenDayTitle}</h2>
             <div className="ten-day-legend" aria-hidden="true">
-              <span className="ten-day-legend-item is-day">День</span>
-              <span className="ten-day-legend-item is-night">Ночь</span>
+              <span className="ten-day-legend-item is-day">{t.common.day}</span>
+              <span className="ten-day-legend-item is-night">{t.common.night}</span>
             </div>
           </div>
           <TenDayChart

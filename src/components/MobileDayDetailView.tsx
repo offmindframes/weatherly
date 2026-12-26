@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef } from 'react';
+import { fmt, t } from '../i18n';
 import { AppSettings, DayPartSummary, UnifiedDay } from '../types/weather';
 import {
   aqiLabel,
@@ -125,7 +126,7 @@ export const MobileDayDetailView: React.FC<MobileDayDetailViewProps> = ({
         ref={dateRailRef}
         className="date-rail"
         role="tablist"
-        aria-label="Выбор даты прогноза"
+        aria-label={t.dayCard.mobileDateRailAria}
       >
         {days.map((d) => {
           const active = d.date === day.date;
@@ -178,8 +179,12 @@ export const MobileDayDetailView: React.FC<MobileDayDetailViewProps> = ({
       {hasParts && (
         <section className="card day-metric-card">
           <div className="day-metric-head">
-            <h2>Температура, {tempUnit === 'f' ? '°F' : '°C'}</h2>
-            {toggles.showFeelsLike && <small className="muted">Ниже — как ощущается</small>}
+            <h2>
+              {fmt(t.dayCard.mobileTempTitle, {
+                unit: tempUnit === 'f' ? t.units.tempF : t.units.tempC,
+              })}
+            </h2>
+            {toggles.showFeelsLike && <small className="muted">{t.dayCard.mobileFeelsNote}</small>}
           </div>
           <div className="four-cols">
             {parts.map((p) => {
@@ -202,7 +207,7 @@ export const MobileDayDetailView: React.FC<MobileDayDetailViewProps> = ({
       {hasParts && toggles.showPrecipitation && (
         <section className="card day-metric-card">
           <div className="day-metric-head">
-            <h2>Вероятность осадков</h2>
+            <h2>{t.dayCard.mobilePrecipTitle}</h2>
           </div>
           <div className="four-cols">
             {parts.map((p) => (
@@ -226,8 +231,8 @@ export const MobileDayDetailView: React.FC<MobileDayDetailViewProps> = ({
       {hasParts && toggles.showWind && (
         <section className="card day-metric-card">
           <div className="day-metric-head">
-            <h2>Ветер, {windUnitLabel(windUnit)}</h2>
-            {toggles.showWindGusts && <small className="muted">↑ Порывы ветра</small>}
+            <h2>{fmt(t.dayCard.mobileWindTitle, { unit: windUnitLabel(windUnit) })}</h2>
+            {toggles.showWindGusts && <small className="muted">{t.dayCard.mobileGustsNote}</small>}
           </div>
           <div className="four-cols">
             {parts.map((p) => {
@@ -249,7 +254,10 @@ export const MobileDayDetailView: React.FC<MobileDayDetailViewProps> = ({
                     {gustLabel && (
                       <small
                         className="gust-tag"
-                        title={`Порывы до ${gustLabel} ${windUnitLabel(windUnit)}`}
+                        title={fmt(t.dayCard.gustsTitle, {
+                          value: gustLabel,
+                          unit: windUnitLabel(windUnit),
+                        })}
                       >
                         ↑{gustLabel}
                       </small>
@@ -266,7 +274,7 @@ export const MobileDayDetailView: React.FC<MobileDayDetailViewProps> = ({
       {hasParts && toggles.showPressure && (
         <section className="card day-metric-card">
           <div className="day-metric-head">
-            <h2>Давление, {pressureUnitLabel(pressureUnit)}</h2>
+            <h2>{fmt(t.dayCard.mobilePressureTitle, { unit: pressureUnitLabel(pressureUnit) })}</h2>
           </div>
           {pressurePoints.length > 0 && (
             <svg
@@ -309,7 +317,7 @@ export const MobileDayDetailView: React.FC<MobileDayDetailViewProps> = ({
       {hasParts && toggles.showHumidity && (
         <section className="card day-metric-card">
           <div className="day-metric-head">
-            <h2>Влажность</h2>
+            <h2>{t.dayCard.mobileHumidityTitle}</h2>
           </div>
           <div className="four-cols">
             {parts.map((p) => (
@@ -325,7 +333,7 @@ export const MobileDayDetailView: React.FC<MobileDayDetailViewProps> = ({
       {hasParts && toggles.showUvIndex && hasPartUv && (
         <section className="card day-metric-card">
           <div className="day-metric-head">
-            <h2>УФ-индекс</h2>
+            <h2>{t.dayCard.mobileUvTitle}</h2>
           </div>
           <div className="four-cols">
             {parts.map((p) => (
@@ -358,7 +366,7 @@ export const MobileDayDetailView: React.FC<MobileDayDetailViewProps> = ({
           <div className="day-end-rows">
             {uv && day.uvIndexMax != null && (
               <div className="side-metric-row">
-                <span>УФ-индекс (макс.)</span>
+                <span>{t.dayCard.sideUvMax}</span>
                 <strong className={`grade grade-${uvGradeIndex(day.uvIndexMax)}`}>
                   {roundUvIndex(day.uvIndexMax)} · {uv.label}
                 </strong>
@@ -366,7 +374,7 @@ export const MobileDayDetailView: React.FC<MobileDayDetailViewProps> = ({
             )}
             {aqi && day.aqiMax != null && (
               <div className="side-metric-row">
-                <span>Воздух (AQI)</span>
+                <span>{t.dayCard.sideAqi}</span>
                 <strong className={`grade grade-${aqiGradeIndex(day.aqiMax)}`}>
                   {Math.round(day.aqiMax)} · {aqi.label}
                 </strong>
@@ -374,13 +382,13 @@ export const MobileDayDetailView: React.FC<MobileDayDetailViewProps> = ({
             )}
             {hasWater && day.waterTemp != null && (
               <div className="side-metric-row">
-                <span>Температура воды</span>
+                <span>{t.dayCard.sideWaterTemp}</span>
                 <strong className="tabular">{formatTemp(day.waterTemp, tempUnit)}</strong>
               </div>
             )}
             {moon && (
               <div className="side-metric-row">
-                <span>Фаза луны</span>
+                <span>{t.dayCard.sideMoonPhase}</span>
                 <strong className="side-moon-val">
                   <MoonPhaseIcon phase={moon.phase} size={16} />
                   <span>

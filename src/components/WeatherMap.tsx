@@ -26,6 +26,7 @@ import {
   syncOmBoundsFromMap,
 } from '../services/mapProtocol';
 import {
+  applyLocalizedLabels,
   buildLegendForLayer,
   buildOmFileUrl,
   buildOmLayerUrl,
@@ -35,12 +36,14 @@ import {
   fetchWindGridField,
   findClosestValidTimeIndex,
   findFirstLabelLayerId,
-  MAP_LAYERS,
+  getMapLayerMeta,
+  getMapLayers,
   resolveManifestForLayer,
   sampleWindField,
   SpatialModelManifest,
   WindGridField,
 } from '../services/openMeteoMap';
+import { fmt, t } from '../i18n';
 import { AppSettings, City, MapLayerId, ModuleToggles } from '../types/weather';
 import { formatRequestErrorRu } from '../utils/errors';
 import { formatPressure, formatTemp, formatWind, windDirectionLabel } from '../utils/format';
@@ -110,7 +113,7 @@ interface MapPointProbe {
 function getEffectiveTimeZone(timeZone?: string): { tz: string; isExplicitUtc: boolean } {
   if (timeZone) {
     try {
-      new Intl.DateTimeFormat('ru-RU', { timeZone }).format(new Date());
+      new Intl.DateTimeFormat(t.locale, { timeZone }).format(new Date());
       return { tz: timeZone, isExplicitUtc: false };
     } catch {
       // invalid timezone string, fall back to UTC
@@ -137,7 +140,7 @@ function formatTimelineTime(iso: string, timeZone?: string, withUtcSuffix = fals
   const d = new Date(iso);
   if (!Number.isFinite(d.getTime())) return '—';
   const { tz, isExplicitUtc } = getEffectiveTimeZone(timeZone);
-  const formatted = new Intl.DateTimeFormat('ru-RU', {
+  const formatted = new Intl.DateTimeFormat(t.locale, {
     timeZone: tz,
     hour: '2-digit',
     minute: '2-digit',
@@ -158,10 +161,10 @@ function formatTimelineDay(iso: string, timeZone?: string): string {
   const nowUtcDay = Date.UTC(nowParts.year, nowParts.month - 1, nowParts.day);
   const diffDays = Math.round((targetUtcDay - nowUtcDay) / 86_400_000);
 
-  if (diffDays === 0) return 'Сегодня';
-  if (diffDays === 1) return 'Завтра';
-  if (diffDays === -1) return 'Вчера';
-  return new Intl.DateTimeFormat('ru-RU', {
+  if (diffDays === 0) return t.common.today;
+  if (diffDays === 1) return t.common.tomorrow;
+  if (diffDays === -1) return t.common.yesterday;
+  return new Intl.DateTimeFormat(t.locale, {
     timeZone: tz,
     day: 'numeric',
     month: 'short',
@@ -186,26 +189,26 @@ function formatProbeValue(
       return formatPressure(value, settings.pressureUnit);
     case 'snow_depth': {
       const cm = Math.max(0, value * 100);
-      if (cm < 0.05) return '0 см';
-      if (cm < 10) return `${(Math.round(cm * 10) / 10).toString().replace('.', ',')} см`;
-      return `${Math.round(cm)} см`;
+      if (cm < 0.05) return `0 ${t.units.snowCm}`;
+      if (cm < 10) return `${(Math.round(cm * 10) / 10).toString().replace('.', ',')} ${t.units.snowCm}`;
+      return `${Math.round(cm)} ${t.units.snowCm}`;
     }
     case 'air_quality': {
       const pm = Math.max(0, value);
       const num = pm < 10 ? (Math.round(pm * 10) / 10).toString().replace('.', ',') : String(Math.round(pm));
       const level =
         pm <= 10
-          ? 'Отличное'
+          ? t.pm25Quality.excellent
           : pm <= 20
-            ? 'Хорошее'
+            ? t.pm25Quality.good
             : pm <= 25
-              ? 'Умеренное'
+              ? t.pm25Quality.moderate
               : pm <= 50
-                ? 'Плохое'
+                ? t.pm25Quality.poor
                 : pm <= 75
-                  ? 'Очень плохое'
-                  : 'Опасное';
-      return `${num} мкг/м³ · ${level}`;
+                  ? t.pm25Quality.veryPoor
+                  : t.pm25Quality.hazardous;
+      return `${num} ${t.units.airPmUnit} · ${level}`;
     }
     default:
       return '—';
@@ -267,6 +270,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   const initialCityRef = useRef(activeCity);
   const didMountCityEffectRef = useRef(false);
   const themeRef = useRef(settings.theme);
+  const languageRef = useRef(settings.language);
   const windFieldRef = useRef<WindGridField | null>(null);
   const styleReadyRef = useRef(false);
   const frameSeqRef = useRef(0);
@@ -287,14 +291,14 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   const suppressClickTimerRef = useRef<number | null>(null);
 
   const visibleLayers = useMemo(
-    () => MAP_LAYERS.filter((l) => isMapLayerEnabled(l.id, settings.toggles)),
-    [settings.toggles]
+    () => getMapLayers().filter((l) => isMapLayerEnabled(l.id, settings.toggles)),
+    [settings.toggles, settings.language]
   );
   const noLayersEnabled = visibleLayers.length === 0;
   const isLeftHand = isMobile && settings.toggles.mapLeftHand;
 
   const [layerId, setLayerId] = useState<MapLayerId>(
-    () => MAP_LAYERS.find((l) => isMapLayerEnabled(l.id, settings.toggles))?.id ?? 'precipitation'
+    () => getMapLayers().find((l) => isMapLayerEnabled(l.id, settings.toggles))?.id ?? 'precipitation'
   );
   const [displayedLayerId, setDisplayedLayerId] = useState<MapLayerId>(layerId);
   const [layerMenuOpen, setLayerMenuOpen] = useState(false);
@@ -445,7 +449,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
         wind: settings.windUnit,
         pressure: settings.pressureUnit,
       }),
-    [legendLayerId, settings.theme, settings.tempUnit, settings.windUnit, settings.pressureUnit]
+    [legendLayerId, settings.theme, settings.tempUnit, settings.windUnit, settings.pressureUnit, settings.language]
   );
 
   // Load spatial manifests and refresh periodically while map remains open
@@ -568,8 +572,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     } catch (err) {
       setMapInitError(
         err instanceof Error
-          ? `Карта недоступна (WebGL2): ${err.message}`
-          : 'Не удалось инициализировать WebGL2-карту'
+          ? fmt(t.map.webglError, { message: err.message })
+          : t.map.webglGenericError
       );
       return;
     }
@@ -619,7 +623,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       pendingFrameRef.current = null;
       retiringFramesRef.current.clear();
       setHasRenderedFrame(false);
-      customizeBasemapStyle(map);
+      customizeBasemapStyle(map, languageRef.current);
       syncOmBoundsFromMap(map);
       collapseMobileAttribution();
       setStyleVersion((v) => v + 1);
@@ -677,7 +681,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       const errName = (e.error as { name?: string } | undefined)?.name;
       if (errName === 'AbortError') return;
       if (!styleReadyRef.current && !e.sourceId) {
-        setStyleError('Не удалось загрузить подложку карты');
+        setStyleError(t.map.basemapError);
         setLayerLoading(false);
         return;
       }
@@ -695,14 +699,14 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
           removeFrameGroup(map, pending);
           pendingFrameRef.current = null;
           setLayerLoading(false);
-          setLayerError('Ошибка загрузки погодного слоя');
+          setLayerError(t.map.layerLoadError);
           setIsPlaying(false);
         } else {
           pending.erroredTiles += 1;
         }
       } else if (matchesActive) {
         if (!e.tile) {
-          setLayerError('Ошибка обновления погодного слоя');
+          setLayerError(t.map.layerUpdateError);
         } else {
           active.erroredTiles += 1;
         }
@@ -805,6 +809,15 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     map.easeTo({ center: [activeCity.longitude, activeCity.latitude], duration: 700 });
   }, [activeCity.id, activeCity.latitude, activeCity.longitude, cityFocusSeq]);
 
+  // Update basemap labels live on language switch
+  useEffect(() => {
+    languageRef.current = settings.language;
+    const map = mapRef.current;
+    if (map && styleReadyRef.current) {
+      applyLocalizedLabels(map, settings.language);
+    }
+  }, [settings.language]);
+
   // Switch basemap style on theme change without leaving stale timers, probes or retiring frames
   useEffect(() => {
     const map = mapRef.current;
@@ -848,7 +861,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       return;
     }
 
-    const meta = MAP_LAYERS.find((l) => l.id === layerId) ?? MAP_LAYERS[0];
+    const meta = getMapLayerMeta(layerId);
     const isDark = settings.theme === 'dark';
 
     // Cancel any previously pending load while keeping the currently visible active frame intact
@@ -942,7 +955,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     } catch {
       removeFrameGroup(map, nextGroup);
       setLayerLoading(false);
-      setLayerError('Не удалось подключить слой карты');
+      setLayerError(t.map.layerAttachError);
       return;
     }
 
@@ -980,7 +993,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
         removeFrameGroup(map, nextGroup);
         pendingFrameRef.current = null;
         setLayerLoading(false);
-        setLayerError('Ошибка загрузки погодного слоя');
+        setLayerError(t.map.layerLoadError);
         setIsPlaying(false);
         return;
       }
@@ -1071,8 +1084,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     ) {
       return;
     }
-    const meta = MAP_LAYERS.find((l) => l.id === layerId);
-    if (!meta) return;
+    const meta = getMapLayerMeta(layerId);
 
     const candidateIndices = [timeIndex + 1, timeIndex + 2, timeIndex - 1].filter(
       (idx) => idx >= 0 && idx < timelineSlots.length && idx !== timeIndex
@@ -1342,8 +1354,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       needsSupplementaryLookup ||
       layerLoading ||
       (!hasRenderedFrame && !statusError && !layerUnsupported));
-  const activeLayerMeta = MAP_LAYERS.find((l) => l.id === layerId) ?? visibleLayers[0] ?? MAP_LAYERS[0];
-  const shownLayerMeta = MAP_LAYERS.find((l) => l.id === legendLayerId);
+  const activeLayerMeta = visibleLayers.find((l) => l.id === layerId) ?? visibleLayers[0] ?? getMapLayerMeta(layerId);
+  const shownLayerMeta = getMapLayerMeta(legendLayerId);
   const showLegend = !noLayersEnabled && (!layerUnsupported || hasRenderedFrame);
   const showTimeline = !noLayersEnabled && timelineSlots.length > 0 && currentValidTime != null;
 
@@ -1495,28 +1507,30 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   };
 
   const statusContent = noLayersEnabled ? (
-    <span>Все слои карты отключены — включите нужные в «Настройках»</span>
+    <span>{t.map.allLayersDisabled}</span>
   ) : statusError ? (
     <span className="is-error-text">{statusError}</span>
   ) : layerUnsupported ? (
-    <span className="is-error-text">Выбранный слой не поддерживается моделью</span>
+    <span className="is-error-text">{t.map.layerUnsupported}</span>
   ) : isLayerBusy ? (
     <span>
-      Загрузка слоя…
+      {t.map.loadingLayer}
       {hasRenderedFrame &&
       displayedValidTime &&
       (displayedLayerId !== layerId || displayedValidTime !== currentValidTime)
-        ? ` (показано ${MAP_LAYERS.find((l) => l.id === displayedLayerId)?.label.toLowerCase()}, ${formatTimelineTime(displayedValidTime, timeZone, true)})`
+        ? fmt(t.map.loadingLayerShown, {
+            layer: getMapLayerMeta(displayedLayerId).label.toLowerCase(),
+            time: formatTimelineTime(displayedValidTime, timeZone, true),
+          })
         : ''}
     </span>
   ) : displayedModelId ? (
     <span>
-      Модель: <strong>{displayedModelId.toUpperCase()}</strong>
-      {displayedLayerId === 'wind' ? ' · частицы ветра' : ''}
-      {displayedLayerId === 'pressure' ? ' · изобары' : ''}
+      {t.map.modelPrefix}
+      <strong>{displayedModelId.toUpperCase()}</strong>
     </span>
   ) : (
-    <span>Загрузка слоёв…</span>
+    <span>{t.map.loadingLayers}</span>
   );
 
   const midSlotIndex = Math.floor((timelineSlots.length - 1) / 2);
@@ -1530,9 +1544,9 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
         {mapInitError ? (
           <div className="map-fallback-state">
             <div className="card state-card">
-              <h2>Карта недоступна</h2>
+              <h2>{t.map.unavailableTitle}</h2>
               <p className="muted">{mapInitError}</p>
-              <p className="muted">Остальные разделы прогноза продолжают работать.</p>
+              <p className="muted">{t.map.unavailableFallbackNote}</p>
             </div>
           </div>
         ) : (
@@ -1552,12 +1566,12 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                 <div className="map-probe-card" role="status" aria-live="polite">
                   <div className="map-probe-head">
                     <span className="map-probe-label">
-                      {MAP_LAYERS.find((l) => l.id === pointProbe.layerId)?.label}
+                      {getMapLayerMeta(pointProbe.layerId).label}
                     </span>
                     <button
                       type="button"
                       className="map-probe-close"
-                      aria-label="Закрыть подсказку"
+                      aria-label={t.map.closeProbeAria}
                       onClick={() => {
                         probeCoordsRef.current = null;
                         setPointProbe(null);
@@ -1589,7 +1603,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                     ref={desktopLayersRef}
                     className="map-layers-bar"
                     role="tablist"
-                    aria-label="Слои карты"
+                    aria-label={t.map.layersAria}
                   >
                     {visibleLayers.map((layer) => (
                       <button
@@ -1646,7 +1660,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                     </button>
 
                     {layerMenuOpen && (
-                      <div className="map-layer-pick-menu" role="listbox" aria-label="Слои карты">
+                      <div className="map-layer-pick-menu" role="listbox" aria-label={t.map.layersAria}>
                         {visibleLayers.map((layer) => (
                           <button
                             key={layer.id}
@@ -1668,7 +1682,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
             )}
 
             {/* Zoom +/- (optional via mapZoomButtons) + single Locate / Recenter button */}
-            <div ref={zoomStackRef} className="map-zoom-stack" role="group" aria-label="Управление картой">
+            <div ref={zoomStackRef} className="map-zoom-stack" role="group" aria-label={t.map.controlsAria}>
               {settings.toggles.mapZoomButtons && (
                 <>
                   <button
@@ -1678,8 +1692,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                       handleZoomIn();
                       pulseMapButton(e.currentTarget, e.detail > 0);
                     }}
-                    aria-label="Приблизить"
-                    title="Приблизить"
+                    aria-label={t.map.zoomIn}
+                    title={t.map.zoomIn}
                   >
                     <Plus size={18} aria-hidden="true" />
                   </button>
@@ -1690,8 +1704,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                       handleZoomOut();
                       pulseMapButton(e.currentTarget, e.detail > 0);
                     }}
-                    aria-label="Отдалить"
-                    title="Отдалить"
+                    aria-label={t.map.zoomOut}
+                    title={t.map.zoomOut}
                   >
                     <Minus size={18} aria-hidden="true" />
                   </button>
@@ -1707,8 +1721,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                     pulseMapButton(e.currentTarget, e.detail > 0);
                   }}
                   disabled={geoLoading}
-                  aria-label="Найти меня"
-                  title="Найти меня"
+                  aria-label={t.nav.locateMe}
+                  title={t.nav.locateMe}
                 >
                   {geoLoading ? (
                     <Loader2 size={18} className="is-spinning" aria-hidden="true" />
@@ -1732,8 +1746,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                     handleRecenterCity();
                     pulseMapButton(e.currentTarget, e.detail > 0);
                   }}
-                  aria-label="К текущему местоположению"
-                  title="К текущему местоположению"
+                  aria-label={t.map.recenterCity}
+                  title={t.map.recenterCity}
                 >
                   <LocateFixed size={18} aria-hidden="true" />
                 </button>
@@ -1750,8 +1764,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                         type="button"
                         className="map-icon-btn map-play-btn"
                         onClick={() => setIsPlaying((p) => !p)}
-                        aria-label={isPlaying ? 'Пауза' : 'Проиграть'}
-                        title={isPlaying ? 'Пауза' : 'Проиграть'}
+                        aria-label={isPlaying ? t.map.pause : t.map.play}
+                        title={isPlaying ? t.map.pause : t.map.play}
                       >
                         {isPlaying ? <Pause size={16} /> : <Play size={16} />}
                       </button>
@@ -1763,8 +1777,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                           setSelectedValidTimeIso(timelineSlots[Math.max(0, timeIndex - 1)]);
                         }}
                         disabled={timeIndex <= 0}
-                        aria-label="Предыдущий шаг"
-                        title="Предыдущий шаг"
+                        aria-label={t.map.prevStep}
+                        title={t.map.prevStep}
                       >
                         <ChevronLeft size={16} />
                       </button>
@@ -1789,8 +1803,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                           );
                         }}
                         disabled={timeIndex >= timelineSlots.length - 1}
-                        aria-label="Следующий шаг"
-                        title="Следующий шаг"
+                        aria-label={t.map.nextStep}
+                        title={t.map.nextStep}
                       >
                         <ChevronRight size={16} />
                       </button>
@@ -1805,7 +1819,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                           max={timelineSlots.length - 1}
                           step={1}
                           value={timeIndex}
-                          aria-label="Время на карте"
+                          aria-label={t.map.timelineAria}
                           onChange={(e) => {
                             setIsPlaying(false);
                             const nextIdx = Number(e.target.value);
@@ -1817,7 +1831,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                         <div className="map-timeline-range-labels">
                           <span>
                             {defaultIndex === 0
-                              ? 'Сейчас'
+                              ? t.common.now
                               : formatTimelineTime(timelineSlots[0], timeZone)}
                           </span>
                           <span>{formatTimelineTime(timelineSlots[midSlotIndex], timeZone)}</span>
@@ -1870,7 +1884,13 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
             {isMobile && !noLayersEnabled && (showLegend || showTimeline) && (
               <div ref={dockRef} className="map-mobile-dock">
                 {showLegend && (
-                  <div className="map-mobile-scale" aria-label={`Шкала: ${shownLayerMeta?.label}, ${legend.unit}`}>
+                  <div
+                    className="map-mobile-scale"
+                    aria-label={fmt(t.map.mobileScaleAria, {
+                      layer: shownLayerMeta?.label ?? '',
+                      unit: legend.unit,
+                    })}
+                  >
                     <div
                       className="map-mobile-scale-bar"
                       style={{ background: legend.gradientCss }}
@@ -1893,8 +1913,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                         setIsPlaying((p) => !p);
                         if (e.detail > 0) e.currentTarget.blur();
                       }}
-                      aria-label={isPlaying ? 'Пауза' : 'Проиграть'}
-                      title={isPlaying ? 'Пауза' : 'Проиграть'}
+                      aria-label={isPlaying ? t.map.pause : t.map.play}
+                      title={isPlaying ? t.map.pause : t.map.play}
                     >
                       {isPlaying ? <Pause size={18} /> : <Play size={18} />}
                     </button>
@@ -1905,7 +1925,11 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                       onPointerMove={handleRailPointerMove}
                       onPointerUp={finishRailScrub}
                       onPointerCancel={finishRailScrub}
-                      onLostPointerCapture={finishRailScrub}
+                      onLostPointerCapture={(e) => {
+                        if (e.target === e.currentTarget) {
+                          finishRailScrub(e);
+                        }
+                      }}
                       onWheel={handleRailWheel}
                     >
                       <div
@@ -1917,7 +1941,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
                         {timelineSlots.map((iso, idx) => {
                           const isCurrent = idx === timeIndex;
                           const label =
-                            idx === defaultIndex ? 'Сейчас' : formatTimelineTime(iso, timeZone);
+                            idx === defaultIndex ? t.common.now : formatTimelineTime(iso, timeZone);
                           return (
                             <button
                               key={iso}

@@ -1,13 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Glasses, Home, Shirt, SunMedium, Umbrella, X } from 'lucide-react';
 import { UvCharacter } from '../components/UvCharacter';
+import { fmt, t } from '../i18n';
 import { ForecastData, HourlyPoint } from '../types/weather';
 import { formatDayMonthShort, formatHourFromIso, formatRelativeDayLabel } from '../utils/format';
 import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import {
   getUvLevel,
+  getUvLevels,
   roundUvIndex,
-  UV_LEVELS,
   UvLevelKey,
   UvProtectionKey,
 } from '../utils/uv';
@@ -206,8 +207,8 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
     return (
       <div className="view-stack">
         <div className="card state-card">
-          <h2>Нет данных об УФ-индексе</h2>
-          <p className="muted">Суточный прогноз УФ-индекса для этого города временно недоступен.</p>
+          <h2>{t.uv.noDataTitle}</h2>
+          <p className="muted">{t.uv.noDataDesc}</p>
         </div>
       </div>
     );
@@ -222,8 +223,9 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
     maxDisplayedRounded <= 10 ? 11 : Math.max(7, Math.floor(110 / maxDisplayedRounded));
   const maxBarPx = maxDisplayedRounded === 0 ? 12 : 6 + maxDisplayedRounded * pxPerUnit;
 
+  const uvLevels = getUvLevels();
   const modalLevel = modalLevelKey
-    ? (UV_LEVELS.find((l) => l.key === modalLevelKey) ?? null)
+    ? (uvLevels.find((l) => l.key === modalLevelKey) ?? null)
     : null;
 
   const hasCurrentBar =
@@ -232,14 +234,14 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
   return (
     <div className="view-stack">
       <div className="page-head-row">
-        <h1>УФ-индекс</h1>
+        <h1>{t.uv.title}</h1>
       </div>
 
       {/* Day selector grid (zero horizontal scroll on desktop & mobile) */}
       <div
         className="uv-day-pills"
         role="tablist"
-        aria-label="Выбор дня для УФ-индекса"
+        aria-label={t.uv.daySelectorAria}
         style={{ '--uv-day-count': availableDays.length } as React.CSSProperties}
       >
         {availableDays.map((d) => {
@@ -283,8 +285,10 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
           <div className="uv-hero-content">
             <div className="uv-hero-kicker">
               {showingCurrentHero
-                ? `Сегодня · Сейчас (${formatHourFromIso(forecast.current.time)})`
-                : `${isToday ? 'Сегодня' : formatDayMonthShort(activeDay.date)} · Максимум за день`}
+                ? fmt(t.uv.kickerCurrent, { time: formatHourFromIso(forecast.current.time) })
+                : fmt(t.uv.kickerDailyMax, {
+                    day: isToday ? t.common.today : formatDayMonthShort(activeDay.date),
+                  })}
             </div>
             <div className="uv-hero-title-row">
               <strong className="uv-hero-number tabular">{heroUvRounded}</strong>
@@ -293,15 +297,20 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
                 {showingCurrentHero ? (
                   peakUvRounded != null && peakHour ? (
                     <div className="uv-hero-peak-time">
-                      Макс. за день {peakUvRounded} · около {formatHourFromIso(peakHour.time)}
+                      {fmt(t.uv.dailyMaxWithPeak, {
+                        uv: peakUvRounded,
+                        time: formatHourFromIso(peakHour.time),
+                      })}
                     </div>
                   ) : peakUvRounded != null && peakUvRounded > heroUvRounded ? (
-                    <div className="uv-hero-peak-time">Макс. за день {peakUvRounded}</div>
+                    <div className="uv-hero-peak-time">
+                      {fmt(t.uv.dailyMaxOnly, { uv: peakUvRounded })}
+                    </div>
                   ) : null
                 ) : (
                   peakHour && (
                     <div className="uv-hero-peak-time">
-                      Пик около {formatHourFromIso(peakHour.time)}
+                      {fmt(t.uv.peakAround, { time: formatHourFromIso(peakHour.time) })}
                     </div>
                   )
                 )}
@@ -336,8 +345,8 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
         <section className="card section-card">
           <div className="section-header">
             <div>
-              <h2>УФ-индекс · {formatRelativeDayLabel(activeDay.date, todayIso)}</h2>
-              <p className="section-sub">Данные об УФ-индексе для выбранного дня отсутствуют.</p>
+              <h2>{fmt(t.uv.dayNoDataTitle, { day: formatRelativeDayLabel(activeDay.date, todayIso) })}</h2>
+              <p className="section-sub">{t.uv.dayNoDataDesc}</p>
             </div>
           </div>
         </section>
@@ -347,15 +356,19 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
       <section className="card section-card uv-bars-card">
         <div className="section-header uv-bars-header">
           <div>
-            <h2>По часам</h2>
+            <h2>{t.uv.hourlyTitle}</h2>
             <p className="section-sub">
               {!hasHourlyUv
-                ? 'Почасовые данные УФ-индекса недоступны'
+                ? t.uv.hourlyUnavailable
                 : peakHour && peakUvRounded != null && peakUvRounded >= 1
                   ? tierStartHour && tierStartHour.time !== peakHour.time && peakLevel
-                    ? `Пик около ${formatHourFromIso(peakHour.time)} · «${peakLevel.label}» с ${formatHourFromIso(tierStartHour.time)}`
-                    : `Пик около ${formatHourFromIso(peakHour.time)}`
-                  : 'Низкий весь день (0)'}
+                    ? fmt(t.uv.hourlyPeakWithTier, {
+                        peakTime: formatHourFromIso(peakHour.time),
+                        level: peakLevel.label,
+                        tierTime: formatHourFromIso(tierStartHour.time),
+                      })
+                    : fmt(t.uv.peakAround, { time: formatHourFromIso(peakHour.time) })
+                  : t.uv.hourlyLowAllDay}
             </p>
           </div>
           {(hasCurrentBar || peakHour) && (
@@ -363,13 +376,13 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
               {hasCurrentBar && (
                 <span className="uv-legend-item">
                   <span className="uv-legend-swatch is-now" />
-                  Сейчас
+                  {t.uv.legendNow}
                 </span>
               )}
               {peakHour && (
                 <span className="uv-legend-item">
                   <span className="uv-legend-swatch is-peak" />
-                  Пик
+                  {t.uv.legendPeak}
                 </span>
               )}
             </div>
@@ -398,9 +411,11 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
               const hh = String(hour).padStart(2, '0');
 
               const statusParts: string[] = [`${hh}:00`];
-              if (isNow) statusParts.push('сейчас');
-              if (isPeak) statusParts.push('пик дня');
-              statusParts.push(rounded != null ? `УФ ${rounded}` : 'нет данных');
+              if (isNow) statusParts.push(t.uv.barStatusNow);
+              if (isPeak) statusParts.push(t.uv.barStatusPeak);
+              statusParts.push(
+                rounded != null ? fmt(t.uv.barStatusUv, { uv: rounded }) : t.uv.barStatusNoData
+              );
 
               return (
                 <div
@@ -440,17 +455,17 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
             })}
           </div>
         ) : (
-          <p className="muted">Нет почасовых данных для выбранного дня.</p>
+          <p className="muted">{t.uv.hourlyNoData}</p>
         )}
       </section>
 
       {/* Interactive Reference Scale (tap any level to inspect character & guidance) */}
       <section className="section-block">
         <div className="section-header">
-          <h2>Шкала УФ-индекса</h2>
+          <h2>{t.uv.scaleTitle}</h2>
         </div>
         <div className="uv-scale-grid">
-          {UV_LEVELS.map((lvl) => {
+          {uvLevels.map((lvl) => {
             const isCurrent = heroLevel?.key === lvl.key;
             return (
               <button
@@ -492,13 +507,13 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
             aria-labelledby="uv-modal-title"
           >
             <div className="modal-header">
-              <h2 id="uv-modal-title">Шкала УФ-индекса</h2>
+              <h2 id="uv-modal-title">{t.uv.scaleTitle}</h2>
               <button
                 type="button"
                 className="modal-close-btn"
                 onClick={() => setModalLevelKey(null)}
-                aria-label="Закрыть"
-                title="Закрыть"
+                aria-label={t.common.close}
+                title={t.common.close}
               >
                 <X size={19} />
               </button>
@@ -525,8 +540,8 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
               </div>
             </div>
 
-            <div className="uv-modal-pick" role="tablist" aria-label="Уровни УФ-индекса">
-              {UV_LEVELS.map((lvl) => {
+            <div className="uv-modal-pick" role="tablist" aria-label={t.uv.modalLevelsAria}>
+              {uvLevels.map((lvl) => {
                 const active = lvl.key === modalLevel.key;
                 return (
                   <button

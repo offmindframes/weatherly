@@ -1,3 +1,5 @@
+import { fmt, t } from '../i18n';
+
 export type RequestErrorContext = 'forecast' | 'search' | 'archive' | 'map';
 
 const NETWORK_ERROR_RE =
@@ -25,43 +27,43 @@ export function formatRequestErrorRu(
   if (httpMatch) {
     const code = Number(httpMatch[1]);
     if (code === 429) {
-      return 'Слишком много запросов к серверу. Попробуйте через минуту.';
+      return t.errors.rateLimited;
     }
     if (code >= 500) {
       if (context === 'search') {
-        return `Сервер поиска временно недоступен (ошибка ${code}).`;
+        return fmt(t.errors.server5xxSearch, { code });
       }
       if (context === 'archive') {
-        return `Сервер архивных данных временно недоступен (ошибка ${code}).`;
+        return fmt(t.errors.server5xxArchive, { code });
       }
-      return `Сервер погоды временно недоступен (ошибка ${code}).`;
+      return fmt(t.errors.server5xxForecast, { code });
     }
-    return `Не удалось получить ответ от сервера (ошибка ${code}).`;
+    return fmt(t.errors.httpGeneric, { code });
   }
 
   if (isOfflineNavigator()) {
-    return 'Нет подключения к интернету.';
+    return t.errors.offline;
   }
 
   if (err instanceof TypeError || NETWORK_ERROR_RE.test(rawMessage)) {
     if (context === 'search') {
-      return 'Нет связи с сервером поиска. Проверьте подключение к интернету.';
+      return t.errors.networkSearch;
     }
     if (context === 'archive') {
-      return 'Нет связи с сервером архивных данных.';
+      return t.errors.networkArchive;
     }
     if (context === 'map') {
-      return 'Нет связи с сервером карт.';
+      return t.errors.networkMap;
     }
-    return 'Нет связи с сервером погоды. Проверьте подключение к интернету.';
+    return t.errors.networkForecast;
   }
 
   if (TIMEOUT_ERROR_RE.test(rawMessage)) {
-    return 'Сервер слишком долго не отвечает. Попробуйте ещё раз.';
+    return t.errors.timeout;
   }
 
   if (err instanceof SyntaxError || PARSE_ERROR_RE.test(rawMessage)) {
-    return 'Сервер вернул некорректные данные.';
+    return t.errors.parseError;
   }
 
   if (rawMessage && hasReadableRussian(rawMessage)) {
@@ -70,12 +72,12 @@ export function formatRequestErrorRu(
 
   switch (context) {
     case 'search':
-      return 'Не удалось выполнить поиск. Попробуйте ещё раз.';
+      return t.errors.genericSearch;
     case 'archive':
-      return 'Не удалось загрузить архивные данные.';
+      return t.errors.genericArchive;
     case 'map':
-      return 'Не удалось загрузить данные карты.';
+      return t.errors.genericMap;
     default:
-      return 'Не удалось получить данные от сервера. Попробуйте ещё раз.';
+      return t.errors.genericForecast;
   }
 }

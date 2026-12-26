@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { t } from '../i18n';
 import { AppSettings, UnifiedDay } from '../types/weather';
 import {
   convertTemp,
@@ -119,7 +120,7 @@ export const TenDayChart: React.FC<TenDayChartProps> = ({
               >
                 <div className="ten-day-col-top">
                   <span className={`ten-day-wd ${day.isWeekend ? 'is-weekend' : ''}`}>
-                    {day.isToday ? 'Сегодня' : formatWeekdayShort(day.date)}
+                    {day.isToday ? t.common.today : formatWeekdayShort(day.date)}
                   </span>
                   <span className="ten-day-date">{formatDayMonthShort(day.date)}</span>
                   <WeatherIcon code={day.weatherCode} isDay size={32} />

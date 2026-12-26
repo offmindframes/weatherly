@@ -1,3 +1,4 @@
+import { t } from '../i18n';
 import {
   AirQualityData,
   ArchiveAverageDay,
@@ -10,11 +11,11 @@ import {
 } from '../types/weather';
 import { isWeekendDate } from './format';
 
-const PART_SPECS: Array<{ key: DayPartKey; label: string; startHour: number; endHour: number; defaultIsDay: boolean }> = [
-  { key: 'morning', label: 'Утром', startHour: 6, endHour: 11, defaultIsDay: true },
-  { key: 'day', label: 'Днём', startHour: 12, endHour: 17, defaultIsDay: true },
-  { key: 'evening', label: 'Вечером', startHour: 18, endHour: 23, defaultIsDay: false },
-  { key: 'night', label: 'Ночью', startHour: 0, endHour: 5, defaultIsDay: false },
+const PART_SPECS: Array<{ key: DayPartKey; startHour: number; endHour: number; defaultIsDay: boolean }> = [
+  { key: 'morning', startHour: 6, endHour: 11, defaultIsDay: true },
+  { key: 'day', startHour: 12, endHour: 17, defaultIsDay: true },
+  { key: 'evening', startHour: 18, endHour: 23, defaultIsDay: false },
+  { key: 'night', startHour: 0, endHour: 5, defaultIsDay: false },
 ];
 
 function finiteNums(values: Array<number | null | undefined>): number[] {
@@ -102,6 +103,7 @@ function resolvePartIsDay(slice: HourlyPoint[], defaultIsDay: boolean): boolean 
 
 function buildDayParts(hours: HourlyPoint[]): DayPartSummary[] {
   return PART_SPECS.map((spec) => {
+    const label = t.dayParts[spec.key];
     const slice = hours.filter((h) => {
       const hour = Number(h.time.slice(11, 13));
       return hour >= spec.startHour && hour <= spec.endHour;
@@ -110,7 +112,7 @@ function buildDayParts(hours: HourlyPoint[]): DayPartSummary[] {
     if (slice.length === 0) {
       return {
         key: spec.key,
-        label: spec.label,
+        label,
         tempMin: null,
         tempMax: null,
         tempAvg: null,
@@ -132,7 +134,7 @@ function buildDayParts(hours: HourlyPoint[]): DayPartSummary[] {
 
     return {
       key: spec.key,
-      label: spec.label,
+      label,
       tempMin: minOrNull(slice.map((h) => h.temperature)),
       tempMax: maxOrNull(slice.map((h) => h.temperature)),
       tempAvg: avgOrNull(slice.map((h) => h.temperature)),

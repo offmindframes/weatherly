@@ -1,28 +1,29 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 40 40">
+  <style>
+    .wave-a { stop-color: #e0ecff; }
+    .wave-b { stop-color: #8fafff; }
+    @media (prefers-color-scheme: light) {
+      .wave-a { stop-color: #7aa7ff; }
+      .wave-b { stop-color: #3559b3; }
+    }
+  </style>
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#192338" />
-      <stop offset="100%" stop-color="#0f1218" />
+    <linearGradient id="wave" x1="0" x2="1" y1="0" y2="1">
+      <stop class="wave-a" />
+      <stop offset="1" class="wave-b" />
     </linearGradient>
-    <linearGradient id="sun" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#ffd65a" />
-      <stop offset="100%" stop-color="#ff9429" />
-    </linearGradient>
-    <linearGradient id="cloud" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#f2f6ff" />
-      <stop offset="100%" stop-color="#b9cbe8" />
+    <linearGradient id="disk" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#ffe2a5" />
+      <stop offset="1" stop-color="#ff946d" />
     </linearGradient>
   </defs>
-  <rect width="256" height="256" rx="56" fill="url(#bg)" />
-  <circle cx="152" cy="96" r="44" fill="url(#sun)" />
+  <circle cx="28" cy="11" r="8" fill="url(#disk)" />
   <path
-    d="M84 180h92a34 34 0 0 0 6-67.4A48 48 0 0 0 90 100a38 38 0 0 0-6 75.5Z"
-    fill="url(#cloud)"
-  />
-  <path
-    d="M100 198l-6 14M132 198l-6 14M164 198l-6 14"
-    stroke="#4c9aff"
-    stroke-width="8"
+    d="M3 14Q11 47 19 18Q28 46 36 17"
+    stroke="url(#wave)"
+    fill="none"
     stroke-linecap="round"
+    stroke-linejoin="round"
+    stroke-width="6"
   />
 </svg>

@@ -1,5 +1,6 @@
 import React from 'react';
 import { ChevronRight, Droplets, Gauge } from 'lucide-react';
+import { fmt, t } from '../i18n';
 import { AppSettings, DayPartSummary, UnifiedDay } from '../types/weather';
 import {
   aqiLabel,
@@ -91,7 +92,7 @@ export function shouldShowGust(
 
 function formatDayHeadingPrefix(date: string, todayIso: string): string | null {
   const rel = formatRelativeDayLabel(date, todayIso);
-  if (rel === 'Сегодня' || rel === 'Завтра' || rel === 'Вчера') return rel;
+  if (rel === t.common.today || rel === t.common.tomorrow || rel === t.common.yesterday) return rel;
   return null;
 }
 
@@ -146,7 +147,9 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
                     {toggles.showFeelsLike && part.apparentAvg != null && (
                       <small
                         className="brief-feels tabular"
-                        aria-label={`Ощущается как ${formatTemp(part.apparentAvg, tempUnit)}`}
+                        aria-label={fmt(t.home.feelsLike, {
+                          temp: formatTemp(part.apparentAvg, tempUnit),
+                        })}
                       >
                         {formatTemp(part.apparentAvg, tempUnit)}
                       </small>
@@ -162,7 +165,13 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
                         </>
                       )}
                       {gustLabel && (
-                        <small className="gust-tag" title={`Порывы до ${gustLabel} ${windUnitLabel(windUnit)}`}>
+                        <small
+                          className="gust-tag"
+                          title={fmt(t.dayCard.gustsTitle, {
+                            value: gustLabel,
+                            unit: windUnitLabel(windUnit),
+                          })}
+                        >
                           ↑{gustLabel}
                         </small>
                       )}
@@ -174,7 +183,7 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
           </span>
         ) : (
           <span className="brief-row">
-            <span className="brief-part-label">День</span>
+            <span className="brief-part-label">{t.common.day}</span>
             <span className="brief-temp-group">
               <WeatherIcon code={day.weatherCode} isDay size={24} />
               <b className="tabular">
@@ -199,7 +208,9 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
               </span>
             )}
             {toggles.showWind && (
-              <span className="brief-foot-wind">Ветер, {windUnitLabel(windUnit)}</span>
+              <span className="brief-foot-wind">
+                {fmt(t.dayCard.colWind, { unit: windUnitLabel(windUnit) })}
+              </span>
             )}
           </span>
         )}
@@ -237,7 +248,9 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
             {formatWeekdayFull(day.date)}
           </span>
         </div>
-        {day.source === 'past' && <span className="badge badge-muted">прошедший день</span>}
+        {day.source === 'past' && (
+          <span className="badge badge-muted">{t.common.pastDayBadge}</span>
+        )}
       </div>
 
       <div className={`day-detail-body ${hasRightPanel ? 'has-side' : ''}`}>
@@ -245,14 +258,18 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
           <table className="day-part-table">
             <thead>
               <tr>
-                <th>Время</th>
-                <th>{tempUnit === 'f' ? '°F' : '°C'}</th>
-                {toggles.showDescription && <th className="col-desc">Погода</th>}
-                {toggles.showFeelsLike && <th>Ощущ.</th>}
-                {toggles.showWind && <th>Ветер, {windUnitLabel(windUnit)}</th>}
-                {toggles.showHumidity && <th>Влажн.</th>}
-                {toggles.showPressure && <th>Давл., {pressureUnitLabel(pressureUnit)}</th>}
-                {toggles.showPrecipitation && <th>Осадки</th>}
+                <th>{t.dayCard.colTime}</th>
+                <th>{tempUnit === 'f' ? t.units.tempF : t.units.tempC}</th>
+                {toggles.showDescription && <th className="col-desc">{t.dayCard.colWeather}</th>}
+                {toggles.showFeelsLike && <th>{t.dayCard.colFeelsLike}</th>}
+                {toggles.showWind && (
+                  <th>{fmt(t.dayCard.colWind, { unit: windUnitLabel(windUnit) })}</th>
+                )}
+                {toggles.showHumidity && <th>{t.dayCard.colHumidity}</th>}
+                {toggles.showPressure && (
+                  <th>{fmt(t.dayCard.colPressure, { unit: pressureUnitLabel(pressureUnit) })}</th>
+                )}
+                {toggles.showPrecipitation && <th>{t.dayCard.colPrecip}</th>}
               </tr>
             </thead>
             <tbody>
@@ -302,7 +319,10 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
                           {gustLabel && (
                             <small
                               className="gust-tag"
-                              title={`Порывы до ${gustLabel} ${windUnitLabel(windUnit)}`}
+                              title={fmt(t.dayCard.gustsTitle, {
+                                value: gustLabel,
+                                unit: windUnitLabel(windUnit),
+                              })}
                             >
                               ↑{gustLabel}
                             </small>
@@ -349,7 +369,7 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
             <div className="day-side-metrics">
               {uv && day.uvIndexMax != null && (
                 <div className="side-metric-row">
-                  <span>УФ-индекс</span>
+                  <span>{t.dayCard.sideUv}</span>
                   <strong className={`grade grade-${uvGradeIndex(day.uvIndexMax)}`}>
                     {roundUvIndex(day.uvIndexMax)} · {uv.shortLabel}
                   </strong>
@@ -357,7 +377,7 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
               )}
               {aqi && day.aqiMax != null && (
                 <div className="side-metric-row">
-                  <span>Воздух (AQI)</span>
+                  <span>{t.dayCard.sideAqi}</span>
                   <strong className={`grade grade-${aqiGradeIndex(day.aqiMax)}`}>
                     {Math.round(day.aqiMax)} · {aqi.label}
                   </strong>
@@ -365,13 +385,13 @@ export const DayPartCard: React.FC<DayPartCardProps> = ({
               )}
               {toggles.showWaterTemp && day.waterTemp != null && (
                 <div className="side-metric-row">
-                  <span>Температура воды</span>
+                  <span>{t.dayCard.sideWaterTemp}</span>
                   <strong>{formatTemp(day.waterTemp, tempUnit)}</strong>
                 </div>
               )}
               {moon && (
                 <div className="side-metric-row">
-                  <span>Луна</span>
+                  <span>{t.dayCard.sideMoon}</span>
                   <strong className="side-moon-val">
                     <MoonPhaseIcon phase={moon.phase} size={15} />
                     <span>{moon.label}</span>

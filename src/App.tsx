@@ -27,11 +27,13 @@ import {
   fetchArchiveAveragesForDates,
   fetchFavoriteTempsBatch,
   fetchForecast,
+  fetchLocalizedOmCity,
   fetchMarineWaterTemp,
   getCachedForecastTemp,
   getCurrentDateInTimezone,
   getCurrentHourPrefixInTimezone,
 } from './services/openMeteo';
+import { reverseGeocodeCity } from './services/reverseGeocode';
 import {
   hasSavedFavorites,
   isSameCity,
@@ -57,6 +59,7 @@ import { formatRequestErrorRu } from './utils/errors';
 import { formatTemp } from './utils/format';
 import { triggerTapPulse } from './utils/tapPulse';
 import { useIsMobile } from './utils/useIsMobile';
+import { fmt, setActiveLanguage, t } from './i18n';
 import { HomeView } from './views/HomeView';
 import { SettingsView } from './views/SettingsView';
 import { ThirtyDayView } from './views/ThirtyDayView';
@@ -77,7 +80,12 @@ interface MobileDayDetailState {
 
 export function App() {
   const isMobile = useIsMobile(720);
-  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    const initial = loadSettings();
+    setActiveLanguage(initial.language);
+    return initial;
+  });
+  setActiveLanguage(settings.language);
   const [favorites, setFavorites] = useState<City[]>(() => loadFavorites());
   const [activeCity, setActiveCity] = useState<City | null>(() => loadSavedActiveCity(favorites));
   const [view, setView] = useState<ViewId>('home');
@@ -112,6 +120,7 @@ export function App() {
   const aqReqIdRef = useRef(0);
   const marineCtrlRef = useRef<AbortController | null>(null);
   const marineReqIdRef = useRef(0);
+  const geoCtrlRef = useRef<AbortController | null>(null);
   const geoReqIdRef = useRef(0);
   const noticeTimerRef = useRef<number | null>(null);
   const mobileDayDetailRef = useRef<MobileDayDetailState | null>(null);
@@ -125,6 +134,7 @@ export function App() {
   } | null>(null);
 
   const returnHighlightTimerRef = useRef<number | null>(null);
+  const failedCityLangRef = useRef<Set<string>>(new Set());
 
   mobileDayDetailRef.current = mobileDayDetail;
   searchOpenRef.current = searchOpen;
@@ -154,6 +164,7 @@ export function App() {
   useEffect(() => {
     return () => {
       geoReqIdRef.current += 1;
+      geoCtrlRef.current?.abort();
       if (noticeTimerRef.current != null) {
         window.clearTimeout(noticeTimerRef.current);
       }
@@ -166,6 +177,8 @@ export function App() {
   // Invalidate any in-flight geolocation request when city changes or geolocation toggle turns off
   useEffect(() => {
     geoReqIdRef.current += 1;
+    geoCtrlRef.current?.abort();
+    geoCtrlRef.current = null;
     setGeoLoading(false);
   }, [settings.toggles.enableGeolocation, activeCity?.id, activeCity?.latitude, activeCity?.longitude]);
 
@@ -216,16 +229,17 @@ export function App() {
     };
   }, [hovered]);
 
-  // Sync theme to document root & meta theme-color, persist settings (M7)
+  // Sync theme & language to document root & meta theme-color, persist settings (M7)
   useEffect(() => {
     document.documentElement.dataset.theme = settings.theme;
+    document.documentElement.lang = t.locale;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
       meta.setAttribute('content', settings.theme === 'dark' ? '#171734' : '#f4f0e9');
     }
     const ok = saveSettings(settings);
     if (!ok) {
-      setStorageWarning('Не удалось сохранить настройки — локальное хранилище переполнено.');
+      setStorageWarning(t.notices.storageSettingsFull);
     } else {
       setStorageWarning(null);
     }
@@ -235,7 +249,7 @@ export function App() {
     if (!activeCity) return;
     const ok = saveFavorites(favorites);
     if (!ok) {
-      setStorageWarning('Не удалось сохранить избранные города — локальное хранилище переполнено.');
+      setStorageWarning(t.notices.storageFavoritesFull);
     }
   }, [favorites, activeCity]);
 
@@ -243,7 +257,7 @@ export function App() {
     if (!activeCity) return;
     const ok = saveActiveCity(activeCity);
     if (!ok) {
-      setStorageWarning('Не удалось сохранить выбранный город — локальное хранилище переполнено.');
+      setStorageWarning(t.notices.storageActiveCityFull);
     }
   }, [activeCity]);
 
@@ -383,6 +397,100 @@ export function App() {
     };
   }, [runMarineFetch]);
 
+  // Re-localize saved active city & favorites when language changes or legacy cities lack nameLang
+  useEffect(() => {
+    const targetLang = settings.language;
+    const candidates: City[] = [];
+    const seenIds = new Set<string>();
+    for (const c of [activeCity, ...favorites]) {
+      if (!c || seenIds.has(c.id)) continue;
+      seenIds.add(c.id);
+      if (c.nameLang === targetLang) continue;
+      if (failedCityLangRef.current.has(`${c.id}:${targetLang}`)) continue;
+      candidates.push(c);
+    }
+    if (candidates.length === 0) return;
+
+    const ctrl = new AbortController();
+    let cancelled = false;
+
+    void (async () => {
+      const updates = new Map<string, Partial<City>>();
+      const omCities = candidates.filter((c) => /^om-\d+$/.test(c.id));
+      const otherCities = candidates.filter((c) => !/^om-\d+$/.test(c.id));
+
+      await Promise.all(
+        omCities.map(async (city) => {
+          try {
+            const meta = await fetchLocalizedOmCity(city.id.slice(3), targetLang, ctrl.signal);
+            if (cancelled || ctrl.signal.aborted) return;
+            if (meta) {
+              updates.set(city.id, {
+                name: meta.name,
+                region: meta.region,
+                country: meta.country,
+                nameLang: targetLang,
+              });
+            } else {
+              failedCityLangRef.current.add(`${city.id}:${targetLang}`);
+            }
+          } catch (err) {
+            if (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) return;
+            failedCityLangRef.current.add(`${city.id}:${targetLang}`);
+          }
+        })
+      );
+
+      for (const city of otherCities) {
+        if (cancelled || ctrl.signal.aborted) break;
+        try {
+          const resolved = await reverseGeocodeCity(city.latitude, city.longitude, {
+            language: targetLang,
+            signal: ctrl.signal,
+          });
+          if (cancelled || ctrl.signal.aborted) break;
+          if (resolved.nameLang === targetLang) {
+            updates.set(city.id, {
+              name: resolved.name,
+              district: resolved.district,
+              region: resolved.region,
+              country: resolved.country,
+              nameLang: targetLang,
+            });
+          } else {
+            failedCityLangRef.current.add(`${city.id}:${targetLang}`);
+          }
+        } catch (err) {
+          if (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) break;
+          failedCityLangRef.current.add(`${city.id}:${targetLang}`);
+        }
+      }
+
+      if (cancelled || ctrl.signal.aborted || updates.size === 0) return;
+
+      setActiveCity((prev) => {
+        if (!prev) return prev;
+        const patch = updates.get(prev.id);
+        return patch ? { ...prev, ...patch } : prev;
+      });
+      setFavorites((prev) => {
+        let changed = false;
+        const next = prev.map((fav) => {
+          const patch = updates.get(fav.id);
+          if (!patch) return fav;
+          changed = true;
+          return { ...fav, ...patch };
+        });
+        return changed ? next : prev;
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [settings.language, activeCity, favorites]);
+
   // Lightweight single-request batch fetch for favorite city temperatures (30-min cache)
   useEffect(() => {
     if (!activeCity || favorites.length === 0) return;
@@ -508,7 +616,7 @@ export function App() {
   const allDays = useMemo(() => {
     if (!forecast) return [];
     return buildUnifiedDays(forecast, airQuality, marine, archiveDays);
-  }, [forecast, airQuality, marine, archiveDays]);
+  }, [forecast, airQuality, marine, archiveDays, settings.language]);
 
   const todayIso = forecast?.current.time.slice(0, 10) ?? '';
   const upcomingDays = useMemo(
@@ -744,6 +852,8 @@ export function App() {
   const handleSelectCity = useCallback(
     (city: City) => {
       geoReqIdRef.current += 1;
+      geoCtrlRef.current?.abort();
+      geoCtrlRef.current = null;
       setGeoLoading(false);
       closeMobileDayDetails({ restoreScroll: false });
       setActiveCity(city);
@@ -771,42 +881,50 @@ export function App() {
   }, []);
 
   // Unified city matching for favorites (prevents duplicate default cities: M5)
-  const handleToggleFavorite = useCallback(
-    (city: City) => {
-      setFavorites((prev) => {
-        const exists = prev.some((f) => isSameCity(f, city));
-        if (exists) {
-          if (prev.length <= 1) {
-            showNotice('Нельзя убрать последний избранный город');
-            return prev;
-          }
-          return prev.filter((f) => !isSameCity(f, city));
-        }
-        return [...prev, city];
-      });
-    },
-    [showNotice]
-  );
+  const handleToggleFavorite = useCallback((city: City) => {
+    setFavorites((prev) => {
+      const exists = prev.some((f) => isSameCity(f, city));
+      if (exists) {
+        return prev.filter((f) => !isSameCity(f, city));
+      }
+      return [...prev, city];
+    });
+  }, []);
 
   const handleGeolocate = useCallback(() => {
     if (!settings.toggles.enableGeolocation) return;
     if (!navigator.geolocation) {
-      showNotice('Геолокация недоступна в этом браузере');
+      showNotice(t.notices.geoUnavailable);
       return;
     }
+    geoCtrlRef.current?.abort();
+    const ctrl = new AbortController();
+    geoCtrlRef.current = ctrl;
     const reqId = ++geoReqIdRef.current;
     setGeoLoading(true);
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        if (reqId !== geoReqIdRef.current) return;
+      async (pos) => {
+        if (reqId !== geoReqIdRef.current || ctrl.signal.aborted) return;
+        let resolvedCity: City;
+        try {
+          resolvedCity = await reverseGeocodeCity(pos.coords.latitude, pos.coords.longitude, {
+            signal: ctrl.signal,
+            language: settings.language,
+          });
+        } catch {
+          if (reqId !== geoReqIdRef.current || ctrl.signal.aborted) return;
+          resolvedCity = {
+            id: `geo-${pos.coords.latitude.toFixed(4)}-${pos.coords.longitude.toFixed(4)}`,
+            name: t.common.myLocation,
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+          };
+        }
+        if (reqId !== geoReqIdRef.current || ctrl.signal.aborted) return;
+        geoCtrlRef.current = null;
         setGeoLoading(false);
         closeMobileDayDetails({ restoreScroll: false });
-        setActiveCity({
-          id: `geo-${pos.coords.latitude.toFixed(4)}-${pos.coords.longitude.toFixed(4)}`,
-          name: 'Моё место',
-          latitude: pos.coords.latitude,
-          longitude: pos.coords.longitude,
-        });
+        setActiveCity(resolvedCity);
         setCityFocusSeq((n) => n + 1);
         setHovered(null);
         setFocusedDay(null);
@@ -815,18 +933,19 @@ export function App() {
       },
       (err) => {
         if (reqId !== geoReqIdRef.current) return;
+        geoCtrlRef.current = null;
         setGeoLoading(false);
         if (err.code === 1) {
-          showNotice('Нет доступа к координатам');
+          showNotice(t.notices.geoPermissionDenied);
         } else if (err.code === 3) {
-          showNotice('Не удалось определить координаты вовремя');
+          showNotice(t.notices.geoTimeout);
         } else {
-          showNotice('Не удалось определить местоположение');
+          showNotice(t.notices.geoFailed);
         }
       },
       { timeout: 8000 }
     );
-  }, [settings.toggles.enableGeolocation, showNotice, closeMobileDayDetails]);
+  }, [settings.toggles.enableGeolocation, settings.language, showNotice, closeMobileDayDetails]);
 
   // Jump to day card on Home (supports opening a single selected card when homeDayCards is off)
   const handleSelectDayToDetail = useCallback(
@@ -889,17 +1008,17 @@ export function App() {
 
   // Primary navigation tabs (Settings lives in the top header, NOT in sidebar or bottom nav)
   const navItems: Array<{ id: ViewId; label: string; icon: React.ReactNode; visible: boolean }> = [
-    { id: 'home', label: 'Главная', icon: <Home size={19} />, visible: true },
-    { id: 'map', label: 'Карта', icon: <MapIcon size={19} />, visible: settings.toggles.tabMap },
+    { id: 'home', label: t.nav.home, icon: <Home size={19} />, visible: true },
+    { id: 'map', label: t.nav.map, icon: <MapIcon size={19} />, visible: settings.toggles.tabMap },
     {
       id: 'thirty-day',
-      label: '30 дней',
+      label: t.nav.thirtyDay,
       icon: <CalendarRange size={19} />,
       visible: settings.toggles.tabThirtyDay,
     },
     {
       id: 'uv',
-      label: 'УФ-индекс',
+      label: t.nav.uv,
       icon: <SunMedium size={19} />,
       visible: settings.toggles.tabUv,
     },
@@ -930,16 +1049,17 @@ export function App() {
     return (
       <CityOnboarding
         theme={settings.theme}
+        language={settings.language}
         onToggleTheme={() =>
           setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))
         }
+        onChangeLanguage={(language) => setSettings((s) => ({ ...s, language }))}
         onSelectCity={handleCompleteOnboarding}
       />
     );
   }
 
   const activeIsFavorite = favorites.some((f) => isSameCity(f, activeCity));
-  const activeIsLastFavorite = activeIsFavorite && favorites.length <= 1;
 
   return (
     <div
@@ -947,18 +1067,18 @@ export function App() {
       data-page={activeMobileDay ? 'details' : view}
     >
       {/* Desktop Sidebar */}
-      <aside className="sidebar" aria-label="Навигация">
+      <aside className="sidebar" aria-label={t.nav.navigationAria}>
         <button
           type="button"
           className="brand brand-btn"
           onClick={handleGoHomeTop}
-          aria-label="Weatherly — на главную"
+          aria-label={t.nav.brandToHomeAria}
         >
           <BrandMark theme={settings.theme} size={39} className="brand-icon" />
-          <span className="brand-name">Weatherly</span>
+          <span className="brand-name">{t.common.appName}</span>
         </button>
 
-        <nav className="sidebar-nav" aria-label="Разделы">
+        <nav className="sidebar-nav" aria-label={t.nav.sectionsAria}>
           {visibleNav.map((item) => (
             <button
               key={item.id}
@@ -976,7 +1096,7 @@ export function App() {
           ))}
         </nav>
 
-        <div className="sidebar-eyebrow">Избранное</div>
+        <div className="sidebar-eyebrow">{t.nav.favorites}</div>
         <div className="sidebar-cities">
           {favorites.map((city) => {
             const isActive = isSameCity(city, activeCity);
@@ -988,7 +1108,7 @@ export function App() {
                 className={`sidebar-city-btn ${isActive ? 'is-active' : ''}`}
                 aria-pressed={isActive}
                 onClick={() => handleSelectCity(city)}
-                title={city.name}
+                title={city.district ? `${city.name}, ${city.district}` : city.name}
               >
                 <span className="sidebar-city-name">{city.name}</span>
                 {cachedLabel && <b className="sidebar-city-temp tabular">{cachedLabel}</b>}
@@ -1001,7 +1121,7 @@ export function App() {
             onClick={(e) => openSearchModal(e.currentTarget)}
           >
             <Plus size={18} />
-            <span>Добавить</span>
+            <span>{t.common.add}</span>
           </button>
         </div>
       </aside>
@@ -1024,12 +1144,12 @@ export function App() {
                   handleGoHomeTop();
                   pulseHeaderButton(e.currentTarget, e.detail > 0);
                 }}
-                aria-label="На главную"
+                aria-label={t.nav.toHomeAria}
               >
                 <span className="brand">
                   <BrandMark theme={settings.theme} size={33} className="brand-icon" />
                   <span className="mini-brand-text">
-                    {view === 'home' && !activeMobileDay ? 'Weatherly' : activeCity.name}
+                    {view === 'home' && !activeMobileDay ? t.common.appName : activeCity.name}
                   </span>
                 </span>
               </button>
@@ -1042,8 +1162,8 @@ export function App() {
                   pulseHeaderButton(trigger, e.detail > 0);
                   openSearchModal(trigger);
                 }}
-                aria-label={`Поиск города · ${activeCity.name}`}
-                title={`Поиск города · ${activeCity.name}`}
+                aria-label={fmt(t.nav.searchCityAria, { city: activeCity.name })}
+                title={fmt(t.nav.searchCityAria, { city: activeCity.name })}
               >
                 <Search size={18} />
                 <span className="header-find-label">{activeCity.name}</span>
@@ -1058,8 +1178,8 @@ export function App() {
                     handleGeolocate();
                   }}
                   disabled={geoLoading}
-                  aria-label="Найти меня"
-                  title="Найти меня"
+                  aria-label={t.nav.locateMe}
+                  title={t.nav.locateMe}
                 >
                   {geoLoading ? (
                     <Loader2 size={18} className="is-spinning" />
@@ -1068,7 +1188,7 @@ export function App() {
                       <path d="M21 3 3 10.7l7.8 2.5L13.3 21Z" />
                     </svg>
                   )}
-                  <span>{geoLoading ? 'Ищу…' : 'Найти меня'}</span>
+                  <span>{geoLoading ? t.nav.locating : t.nav.locateMe}</span>
                 </button>
               )}
 
@@ -1080,18 +1200,14 @@ export function App() {
                   handleToggleFavorite(activeCity);
                 }}
                 aria-label={
-                  activeIsLastFavorite
-                    ? `Последний избранный город · ${activeCity.name}`
-                    : activeIsFavorite
-                      ? `Убрать из избранного · ${activeCity.name}`
-                      : `Добавить в избранное · ${activeCity.name}`
+                  activeIsFavorite
+                    ? fmt(t.nav.removeFavoriteAria, { city: activeCity.name })
+                    : fmt(t.nav.addFavoriteAria, { city: activeCity.name })
                 }
                 title={
-                  activeIsLastFavorite
-                    ? 'Нельзя убрать последний избранный город'
-                    : activeIsFavorite
-                      ? `Убрать из избранного · ${activeCity.name}`
-                      : `Добавить в избранное · ${activeCity.name}`
+                  activeIsFavorite
+                    ? fmt(t.nav.removeFavoriteAria, { city: activeCity.name })
+                    : fmt(t.nav.addFavoriteAria, { city: activeCity.name })
                 }
               >
                 <Star size={18} fill={activeIsFavorite ? 'currentColor' : 'none'} />
@@ -1105,8 +1221,8 @@ export function App() {
                   handleRefresh();
                 }}
                 disabled={forecastLoading}
-                aria-label="Обновить прогноз"
-                title="Обновить прогноз"
+                aria-label={t.nav.refreshForecastAria}
+                title={t.nav.refreshForecastAria}
               >
                 <RefreshCw size={18} className={forecastLoading ? 'is-spinning' : ''} />
               </button>
@@ -1118,8 +1234,14 @@ export function App() {
                   pulseHeaderButton(e.currentTarget, e.detail > 0);
                   setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }));
                 }}
-                aria-label={settings.theme === 'dark' ? 'Включить светлую тему' : 'Включить тёмную тему'}
-                title={settings.theme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}
+                aria-label={
+                  settings.theme === 'dark'
+                    ? t.nav.enableLightThemeAria
+                    : t.nav.enableDarkThemeAria
+                }
+                title={
+                  settings.theme === 'dark' ? t.nav.lightThemeTitle : t.nav.darkThemeTitle
+                }
               >
                 {settings.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
               </button>
@@ -1128,8 +1250,8 @@ export function App() {
                 type="button"
                 className="header-btn header-tune-btn"
                 aria-pressed={view === 'settings'}
-                aria-label="Настройки"
-                title="Настройки"
+                aria-label={t.nav.settings}
+                title={t.nav.settings}
                 onClick={(e) => {
                   pulseHeaderButton(e.currentTarget, e.detail > 0);
                   setHovered(null);
@@ -1137,7 +1259,7 @@ export function App() {
                 }}
               >
                 <Settings size={18} />
-                <span>Настройки</span>
+                <span>{t.nav.settings}</span>
               </button>
             </div>
           </header>
@@ -1152,7 +1274,7 @@ export function App() {
                     className="text-link"
                     onClick={() => setStorageWarning(null)}
                   >
-                    Скрыть
+                    {t.common.hide}
                   </button>
                 </div>
               </div>
@@ -1162,7 +1284,7 @@ export function App() {
               <div className="view-stack" style={{ marginBottom: '12px' }}>
                 <div className="info-banner is-error stale-banner" role="alert">
                   <span>
-                    Не удалось обновить прогноз. {forecastError} Показаны ранее загруженные данные.
+                    {fmt(t.settings.refreshErrorWithCache, { error: forecastError })}
                   </span>
                   <button
                     type="button"
@@ -1170,7 +1292,7 @@ export function App() {
                     onClick={handleRefresh}
                     disabled={forecastLoading}
                   >
-                    Повторить
+                    {t.common.retry}
                   </button>
                 </div>
               </div>
@@ -1180,15 +1302,18 @@ export function App() {
               <div className="view-stack" style={{ marginBottom: '12px' }}>
                 <div className="info-banner stale-banner" role="status" aria-live="polite">
                   <span>
-                    Нет связи с сервером погоды. Показаны сохранённые данные
-                    {forecast.fetchedAt > 0
-                      ? ` от ${new Intl.DateTimeFormat('ru-RU', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          hourCycle: 'h23',
-                        }).format(new Date(forecast.fetchedAt))}`
-                      : ''}
-                    .
+                    {fmt(t.settings.offlineCachedBanner, {
+                      atTime:
+                        forecast.fetchedAt > 0
+                          ? fmt(t.settings.offlineCachedAt, {
+                              time: new Intl.DateTimeFormat(t.locale, {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                                hourCycle: 'h23',
+                              }).format(new Date(forecast.fetchedAt)),
+                            })
+                          : '',
+                    })}
                   </span>
                   <button
                     type="button"
@@ -1196,7 +1321,7 @@ export function App() {
                     onClick={handleRefresh}
                     disabled={forecastLoading}
                   >
-                    Повторить
+                    {t.common.retry}
                   </button>
                 </div>
               </div>
@@ -1226,10 +1351,10 @@ export function App() {
             ) : forecastError && !forecast ? (
               <div className="view-stack">
                 <div className="card state-card" role="alert">
-                  <h2>Не удалось загрузить погоду: {activeCity.name}</h2>
+                  <h2>{fmt(t.notices.forecastLoadErrorTitle, { city: activeCity.name })}</h2>
                   <p className="muted">{forecastError}</p>
                   <button type="button" className="primary-btn" onClick={handleRefresh}>
-                    Повторить
+                    {t.common.retry}
                   </button>
                 </div>
               </div>
@@ -1237,7 +1362,7 @@ export function App() {
               <div className="view-stack">
                 <div className="card state-card">
                   <div className="skeleton-spinner" />
-                  <p className="muted">Загружаю прогноз: {activeCity.name}…</p>
+                  <p className="muted">{fmt(t.notices.forecastLoading, { city: activeCity.name })}</p>
                 </div>
               </div>
             ) : activeMobileDay ? (
@@ -1290,7 +1415,7 @@ export function App() {
       </main>
 
       {/* Mobile Bottom Tab Bar */}
-      <nav className="mobile-bottom-nav" aria-label="Мобильная навигация">
+      <nav className="mobile-bottom-nav" aria-label={t.nav.mobileNavigationAria}>
         {visibleNav.map((item) => (
           <button
             key={item.id}
@@ -1318,6 +1443,7 @@ export function App() {
         activeCityTempC={forecast?.current.temperature ?? null}
         favorites={favorites}
         tempUnit={settings.tempUnit}
+        language={settings.language}
         enableGeolocation={settings.toggles.enableGeolocation}
         geoLoading={geoLoading}
         returnFocusRef={searchTriggerRef}

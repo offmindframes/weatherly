@@ -1,8 +1,10 @@
 import React, { RefObject, useEffect, useRef, useState } from 'react';
 import { Loader2, RefreshCw, Star, X } from 'lucide-react';
+import { fmt, t } from '../i18n';
 import { getCachedForecastTemp, searchCities } from '../services/openMeteo';
+import { isDistrictScriptCompatible } from '../services/reverseGeocode';
 import { isSameCity } from '../store/settings';
-import { City, TempUnit } from '../types/weather';
+import { City, LanguageCode, TempUnit } from '../types/weather';
 import { formatRequestErrorRu } from '../utils/errors';
 import { formatTemp } from '../utils/format';
 import { useModalFocusTrap } from '../utils/useModalFocusTrap';
@@ -13,6 +15,7 @@ interface CitySearchModalProps {
   activeCityTempC: number | null;
   favorites: City[];
   tempUnit: TempUnit;
+  language: LanguageCode;
   enableGeolocation: boolean;
   geoLoading: boolean;
   returnFocusRef?: RefObject<HTMLElement | null>;
@@ -28,6 +31,7 @@ export const CitySearchModal: React.FC<CitySearchModalProps> = ({
   activeCityTempC,
   favorites,
   tempUnit,
+  language,
   enableGeolocation,
   geoLoading,
   returnFocusRef,
@@ -86,7 +90,7 @@ export const CitySearchModal: React.FC<CitySearchModalProps> = ({
     const delayMs = isManualRetry ? 0 : 260;
     const timer = window.setTimeout(async () => {
       try {
-        const list = await searchCities(trimmed, ctrl.signal);
+        const list = await searchCities(trimmed, ctrl.signal, language);
         if (!ctrl.signal.aborted) {
           setSearchResult({ query: trimmed, items: list, error: null });
         }
@@ -109,7 +113,7 @@ export const CitySearchModal: React.FC<CitySearchModalProps> = ({
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [open, query, retrySeq]);
+  }, [open, query, retrySeq, language]);
 
   if (!open) return null;
 
@@ -121,6 +125,16 @@ export const CitySearchModal: React.FC<CitySearchModalProps> = ({
     }
     const cached = getCachedForecastTemp(city.latitude, city.longitude);
     return cached != null ? formatTemp(cached, tempUnit) : null;
+  };
+
+  const getCitySubtitle = (city: City): string | undefined => {
+    if (city.district && isDistrictScriptCompatible(city.name, city.district)) {
+      if (city.region && city.region.toLowerCase() !== city.name.toLowerCase()) {
+        return `${city.district} · ${city.region}`;
+      }
+      return city.district;
+    }
+    return city.region || city.country;
   };
 
   const trimmedQuery = query.trim();
@@ -146,13 +160,13 @@ export const CitySearchModal: React.FC<CitySearchModalProps> = ({
         aria-labelledby="city-search-modal-title"
       >
         <div className="modal-header">
-          <h2 id="city-search-modal-title">Города</h2>
+          <h2 id="city-search-modal-title">{t.search.modalTitle}</h2>
           <button
             type="button"
             className="modal-close-btn"
             onClick={onClose}
-            aria-label="Закрыть"
-            title="Закрыть"
+            aria-label={t.common.close}
+            title={t.common.close}
           >
             <X size={19} />
           </button>
@@ -163,8 +177,8 @@ export const CitySearchModal: React.FC<CitySearchModalProps> = ({
             ref={inputRef}
             type="search"
             className="modal-search-input"
-            placeholder="Найти город"
-            aria-label="Найти город"
+            placeholder={t.search.inputPlaceholder}
+            aria-label={t.search.inputAria}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -178,7 +192,7 @@ export const CitySearchModal: React.FC<CitySearchModalProps> = ({
                 setLoading(false);
                 inputRef.current?.focus();
               }}
-              aria-label="Очистить поиск"
+              aria-label={t.search.clearAria}
             >
               <X size={15} />
             </button>
@@ -202,14 +216,14 @@ export const CitySearchModal: React.FC<CitySearchModalProps> = ({
                 <path d="M21 3 3 10.7l7.8 2.5L13.3 21Z" />
               </svg>
             )}
-            <span>{geoLoading ? 'Определяю…' : 'Найти меня'}</span>
+            <span>{geoLoading ? t.nav.locatingShort : t.nav.locateMe}</span>
           </button>
         )}
 
         <div className="modal-results">
           {trimmedQuery.length >= 2 ? (
             isSearchPending ? (
-              <div className="modal-empty">Ищу города…</div>
+              <div className="modal-empty">{t.search.searching}</div>
             ) : searchError ? (
               <div className="search-error-state" role="alert">
                 <p className="search-error-text">{searchError}</p>
@@ -222,17 +236,16 @@ export const CitySearchModal: React.FC<CitySearchModalProps> = ({
                   }}
                 >
                   <RefreshCw size={14} aria-hidden="true" />
-                  <span>Повторить</span>
+                  <span>{t.common.retry}</span>
                 </button>
               </div>
             ) : matchedResults.length === 0 ? (
-              <div className="modal-empty">Ничего не найдено</div>
+              <div className="modal-empty">{t.search.empty}</div>
             ) : (
               itemsToRender.map((city) => {
                 const fav = isFav(city);
                 const tempLabel = getCityCachedTempLabel(city);
-                const subtitle = city.region || city.country;
-                const isLastFav = fav && favorites.length <= 1;
+                const subtitle = getCitySubtitle(city);
                 return (
                   <div key={city.id} className="modal-city-row">
                     <button
@@ -254,18 +267,14 @@ export const CitySearchModal: React.FC<CitySearchModalProps> = ({
                       className={`modal-star-btn ${fav ? 'is-fav' : ''}`}
                       onClick={() => onToggleFavorite(city)}
                       aria-label={
-                        isLastFav
-                          ? 'Последний избранный город'
-                          : fav
-                            ? `Убрать ${city.name} из избранного`
-                            : `Добавить ${city.name} в избранное`
+                        fav
+                          ? fmt(t.search.removeCityFavoriteAria, { city: city.name })
+                          : fmt(t.search.addCityFavoriteAria, { city: city.name })
                       }
                       title={
-                        isLastFav
-                          ? 'Нельзя убрать последний избранный город'
-                          : fav
-                            ? 'Убрать из избранного'
-                            : 'В избранное'
+                        fav
+                          ? t.search.removeFavoriteTitle
+                          : t.search.addFavoriteTitle
                       }
                     >
                       <Star size={18} fill={fav ? 'currentColor' : 'none'} />
@@ -276,47 +285,42 @@ export const CitySearchModal: React.FC<CitySearchModalProps> = ({
             )
           ) : (
             <>
-              <div className="modal-section-label">Избранное</div>
-              {itemsToRender.map((city) => {
-                const tempLabel = getCityCachedTempLabel(city);
-                const subtitle = city.region || city.country;
-                const isLastFav = favorites.length <= 1;
-                return (
-                  <div key={city.id} className="modal-city-row">
-                    <button
-                      type="button"
-                      className={`modal-city-select ${isSameCity(city, activeCity) ? 'is-active' : ''}`}
-                      onClick={() => {
-                        onSelectCity(city);
-                        onClose();
-                      }}
-                    >
-                      <span className="modal-city-info">
-                        <span className="modal-city-name">{city.name}</span>
-                        {subtitle && <small className="modal-city-sub">{subtitle}</small>}
-                      </span>
-                      {tempLabel && <b className="modal-city-temp tabular">{tempLabel}</b>}
-                    </button>
-                    <button
-                      type="button"
-                      className="modal-star-btn is-fav"
-                      onClick={() => onToggleFavorite(city)}
-                      aria-label={
-                        isLastFav
-                          ? 'Последний избранный город'
-                          : `Убрать ${city.name} из избранного`
-                      }
-                      title={
-                        isLastFav
-                          ? 'Нельзя убрать последний избранный город'
-                          : 'Убрать из избранного'
-                      }
-                    >
-                      <Star size={18} fill="currentColor" />
-                    </button>
-                  </div>
-                );
-              })}
+              <div className="modal-section-label">{t.search.favoritesLabel}</div>
+              {itemsToRender.length === 0 ? (
+                <div className="modal-empty">{t.search.emptyFavorites}</div>
+              ) : (
+                itemsToRender.map((city) => {
+                  const tempLabel = getCityCachedTempLabel(city);
+                  const subtitle = getCitySubtitle(city);
+                  return (
+                    <div key={city.id} className="modal-city-row">
+                      <button
+                        type="button"
+                        className={`modal-city-select ${isSameCity(city, activeCity) ? 'is-active' : ''}`}
+                        onClick={() => {
+                          onSelectCity(city);
+                          onClose();
+                        }}
+                      >
+                        <span className="modal-city-info">
+                          <span className="modal-city-name">{city.name}</span>
+                          {subtitle && <small className="modal-city-sub">{subtitle}</small>}
+                        </span>
+                        {tempLabel && <b className="modal-city-temp tabular">{tempLabel}</b>}
+                      </button>
+                      <button
+                        type="button"
+                        className="modal-star-btn is-fav"
+                        onClick={() => onToggleFavorite(city)}
+                        aria-label={fmt(t.search.removeCityFavoriteAria, { city: city.name })}
+                        title={t.search.removeFavoriteTitle}
+                      >
+                        <Star size={18} fill="currentColor" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
             </>
           )}
         </div>

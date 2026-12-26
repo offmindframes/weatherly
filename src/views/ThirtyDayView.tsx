@@ -12,6 +12,7 @@ import {
 import { aqiGradeIndex, WindArrowIcon } from '../components/DayPartCard';
 import { MoonPhaseIcon } from '../components/MoonPhaseIcon';
 import { WeatherIcon } from '../components/WeatherIcon';
+import { fmt, t } from '../i18n';
 import { AppSettings, UnifiedDay } from '../types/weather';
 import {
   aqiLabel,
@@ -45,7 +46,7 @@ interface ThirtyDayViewProps {
   onHoverDay: (day: UnifiedDay | null, rect: DOMRect | null) => void;
 }
 
-const WEEKDAY_HEADERS = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+const WEEKDAY_HEADERS = t.dates.weekdaysCalendar;
 
 function uvGradeIndex(uv: number): number {
   const rounded = roundUvIndex(uv);
@@ -207,7 +208,7 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
       }}
     >
       <div className="page-head-row">
-        <h1>30 дней</h1>
+        <h1>{t.thirtyDay.title}</h1>
         <span className="page-head-sub">
           {formatDayMonthShort(todayIso)} — {formatDayMonthShort(rangeEndIso)}
         </span>
@@ -219,21 +220,24 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
             <span className="legend-chip">
               <span className="legend-swatch is-forecast" />
               {forecastLastDate
-                ? `Прогноз до ${formatDayMonthShort(forecastLastDate)} (${formatDaysCountRu(forecastDaysCount)})`
-                : 'Прогноз Open-Meteo'}
+                ? fmt(t.thirtyDay.legendForecastUntil, {
+                    date: formatDayMonthShort(forecastLastDate),
+                    days: formatDaysCountRu(forecastDaysCount),
+                  })
+                : t.thirtyDay.legendForecastGeneric}
             </span>
             <span className="legend-chip">
-              <span className="legend-swatch is-climate" /> Среднее за 10 лет (ERA5)
+              <span className="legend-swatch is-climate" /> {t.thirtyDay.legendClimate}
             </span>
           </div>
         </div>
 
         {archiveLoading && (
-          <div className="info-banner">Загружаю усреднённые данные за 10 лет из архива ERA5…</div>
+          <div className="info-banner">{t.thirtyDay.archiveLoading}</div>
         )}
         {archiveError && (
           <div className="info-banner is-error">
-            Архивные средние временно недоступны. {archiveError}
+            {fmt(t.thirtyDay.archiveError, { error: archiveError })}
           </div>
         )}
 
@@ -253,7 +257,11 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
               <React.Fragment key={wIdx}>
                 {hasClimateStart && firstClimateDate && (
                   <div className="calendar-divider">
-                    <span>С {formatDayMonthShort(firstClimateDate)} — среднее за 10 лет</span>
+                    <span>
+                      {fmt(t.thirtyDay.climateDivider, {
+                        date: formatDayMonthShort(firstClimateDate),
+                      })}
+                    </span>
                   </div>
                 )}
                 <div className="calendar-week">
@@ -289,13 +297,19 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
                     }
 
                     const sourceLabel = isClimate
-                      ? 'среднее за 10 лет'
+                      ? t.thirtyDay.cellSourceClimate
                       : isForecast
-                        ? 'прогноз'
-                        : 'прошедший день';
+                        ? t.thirtyDay.cellSourceForecast
+                        : t.thirtyDay.cellSourcePast;
                     const cellAriaLabel = day
-                      ? `${isToday ? 'Сегодня, ' : ''}${formatDayMonthFull(date)}, ${sourceLabel}, днём ${formatTemp(day.dayTemp, tempUnit)}, ночью ${formatTemp(day.nightTemp, tempUnit)}`
-                      : `${formatDayMonthFull(date)}, нет данных`;
+                      ? fmt(t.thirtyDay.cellAriaDay, {
+                          todayPrefix: isToday ? `${t.common.today}, ` : '',
+                          date: formatDayMonthFull(date),
+                          source: sourceLabel,
+                          dayTemp: formatTemp(day.dayTemp, tempUnit),
+                          nightTemp: formatTemp(day.nightTemp, tempUnit),
+                        })
+                      : fmt(t.thirtyDay.cellAriaEmpty, { date: formatDayMonthFull(date) });
 
                     return (
                       <button
@@ -351,7 +365,9 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
                                 ) : (
                                   <span />
                                 )}
-                                {isClimate && <span className="cal-climate-tag">ср.</span>}
+                                {isClimate && (
+                                  <span className="cal-climate-tag">{t.common.avgShort}</span>
+                                )}
                               </div>
                             )}
                           </div>
@@ -392,17 +408,17 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
             <div className="modal-header">
               <h2 id="cal-sheet-title">
                 {sheetIsForecast
-                  ? 'Прогноз на день'
+                  ? t.thirtyDay.sheetTitleForecast
                   : sheetIsClimate
-                    ? 'Средние показатели'
-                    : 'Прошедший день'}
+                    ? t.thirtyDay.sheetTitleClimate
+                    : t.thirtyDay.sheetTitlePast}
               </h2>
               <button
                 type="button"
                 className="modal-close-btn"
                 onClick={() => setSheetDate(null)}
-                aria-label="Закрыть"
-                title="Закрыть"
+                aria-label={t.common.close}
+                title={t.common.close}
               >
                 <X size={19} />
               </button>
@@ -410,21 +426,22 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
 
             <div className="cal-sheet-date-row">
               <strong className={sheetDay.isWeekend || sheetDay.isToday ? 'is-weekend' : undefined}>
-                {sheetDay.isToday ? 'Сегодня, ' : ''}
+                {sheetDay.isToday ? `${t.common.today}, ` : ''}
                 {formatDayWithWeekday(sheetDay.date)}
               </strong>
               {sheetIsClimate && (
                 <span className="cal-sheet-badge">
-                  Ср. за {sheetDay.yearsSampled ?? 10} лет
+                  {fmt(t.common.avgForYears, { years: sheetDay.yearsSampled ?? 10 })}
                 </span>
               )}
-              {sheetDay.source === 'past' && <span className="cal-sheet-badge">Факт</span>}
+              {sheetDay.source === 'past' && (
+                <span className="cal-sheet-badge">{t.common.factBadge}</span>
+              )}
             </div>
 
             {sheetIsClimate && (
               <p className="cal-sheet-note">
-                Климатическое среднее по архиву ERA5 за {sheetDay.yearsSampled ?? 10} лет — это
-                статистика прошлых лет, а не точный прогноз.
+                {fmt(t.thirtyDay.sheetClimateNote, { years: sheetDay.yearsSampled ?? 10 })}
               </p>
             )}
 
@@ -444,7 +461,7 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
                 )}
                 {toggles.showFeelsLike && !sheetIsClimate && sheetDay.apparentDay != null && (
                   <div className="cal-sheet-feels">
-                    Ощущается как {formatTemp(sheetDay.apparentDay, tempUnit)}
+                    {fmt(t.home.feelsLike, { temp: formatTemp(sheetDay.apparentDay, tempUnit) })}
                   </div>
                 )}
               </div>
@@ -508,7 +525,9 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
               {toggles.showWaterTemp && sheetDay.waterTemp != null && (
                 <div className="cal-sheet-stat">
                   <Waves size={16} className="accent-blue" aria-hidden="true" />
-                  <span className="tabular">Вода {formatTemp(sheetDay.waterTemp, tempUnit)}</span>
+                  <span className="tabular">
+                    {fmt(t.dayCard.waterShort, { temp: formatTemp(sheetDay.waterTemp, tempUnit) })}
+                  </span>
                 </div>
               )}
 
@@ -516,7 +535,7 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
                 <div className="cal-sheet-stat">
                   <Sun size={16} aria-hidden="true" />
                   <span className="tabular">
-                    УФ{' '}
+                    {t.dayCard.uvShort.split('{value}')[0]}
                     <b className={`grade grade-${uvGradeIndex(sheetDay.uvIndexMax)}`}>
                       {roundUvIndex(sheetDay.uvIndexMax)} · {sheetUv.shortLabel}
                     </b>
@@ -559,7 +578,7 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
                   }
                 }}
               >
-                <span>{isMobile ? 'Подробнее' : 'К прогнозу на главной'}</span>
+                <span>{t.thirtyDay.sheetAction}</span>
                 <ChevronRight size={18} />
               </button>
             )}

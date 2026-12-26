@@ -1,5 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { RefreshCw, RotateCcw, X } from 'lucide-react';
+import { LanguagePicker } from '../components/LanguagePicker';
+import { fmt, t } from '../i18n';
 import { createDefaultSettings } from '../store/settings';
 import {
   AppSettings,
@@ -29,133 +31,56 @@ interface ToggleRowSpec {
   desc: string;
 }
 
-const TAB_TOGGLES: ToggleRowSpec[] = [
-  { key: 'tabMap', label: 'Вкладка «Карта»', desc: 'Интерактивная погодная карта Open-Meteo' },
-  {
-    key: 'tabThirtyDay',
-    label: 'Вкладка «30 дней»',
-    desc: 'Календарь Пн–Вс. При выключении не запрашивает архив ERA5',
-  },
-  {
-    key: 'tabUv',
-    label: 'Вкладка «УФ-индекс»',
-    desc: 'Персонажи, почасовые столбики и шкала. При выключении не грузит УФ',
-  },
+function makeToggleRow(key: keyof ModuleToggles): ToggleRowSpec {
+  return { key, ...t.settings.toggles[key] };
+}
+
+const TAB_TOGGLE_KEYS: ReadonlyArray<keyof ModuleToggles> = ['tabMap', 'tabThirtyDay', 'tabUv'];
+
+const MAP_LAYER_TOGGLE_KEYS: ReadonlyArray<keyof ModuleToggles> = [
+  'mapLayerPrecipitation',
+  'mapLayerTemperature',
+  'mapLayerWind',
+  'mapLayerPressure',
+  'mapLayerSnowDepth',
+  'mapLayerAirQuality',
 ];
 
-const MAP_LAYER_TOGGLES: ToggleRowSpec[] = [
-  { key: 'mapLayerPrecipitation', label: 'Осадки', desc: 'Интенсивность дождя и снега (мм/ч)' },
-  { key: 'mapLayerTemperature', label: 'Температура', desc: 'Температура воздуха на высоте 2 м' },
-  { key: 'mapLayerWind', label: 'Ветер', desc: 'Скорость ветра и анимация частиц' },
-  { key: 'mapLayerPressure', label: 'Давление', desc: 'Атмосферное давление и изобары' },
-  { key: 'mapLayerSnowDepth', label: 'Глубина снега', desc: 'Толщина снежного покрова (см)' },
-  {
-    key: 'mapLayerAirQuality',
-    label: 'Воздух (PM2.5)',
-    desc: 'Загрязнение воздуха по модели CAMS Global',
-  },
+const MAP_CONTROL_TOGGLE_KEYS: ReadonlyArray<keyof ModuleToggles> = ['mapZoomButtons', 'mapLeftHand'];
+
+const HOME_TOGGLE_KEYS: ReadonlyArray<keyof ModuleToggles> = [
+  'homeHourly',
+  'homeMiniMap',
+  'homeWellness',
+  'homeTenDayChart',
+  'homeDayCards',
 ];
 
-const MAP_CONTROL_TOGGLES: ToggleRowSpec[] = [
-  {
-    key: 'mapZoomButtons',
-    label: 'Кнопки масштаба на карте',
-    desc: 'Кнопки + и − на карте; масштаб жестами и колесом работает независимо',
-  },
-  {
-    key: 'mapLeftHand',
-    label: 'Режим для левшей',
-    desc: 'На телефоне переносит кнопки карты и выбор слоя налево, а воспроизведение — зеркально',
-  },
+const METRIC_TOGGLE_KEYS: ReadonlyArray<keyof ModuleToggles> = [
+  'showDescription',
+  'showFeelsLike',
+  'showWind',
+  'showWindGusts',
+  'showHumidity',
+  'showPressure',
+  'showPrecipitation',
+  'showDaylight',
+  'showUvIndex',
+  'showAirQuality',
+  'showWaterTemp',
+  'showMoonPhase',
 ];
 
-const HOME_TOGGLES: ToggleRowSpec[] = [
-  { key: 'homeHourly', label: 'По часам', desc: 'Ближайшие 24 часа под текущей погодой' },
-  {
-    key: 'homeMiniMap',
-    label: 'Карта осадков',
-    desc: 'Живой слой осадков над текущим городом',
-  },
-  {
-    key: 'homeWellness',
-    label: 'Погода и самочувствие',
-    desc: 'Все включённые виджеты без горизонтального скролла',
-  },
-  {
-    key: 'homeTenDayChart',
-    label: 'График на 10 дней',
-    desc: 'Превью кривых День / Ночь с переходом по клику к карточке',
-  },
-  {
-    key: 'homeDayCards',
-    label: 'Подробный прогноз по дням',
-    desc: 'Лента карточек Утром / Днём / Вечером / Ночью и световой день',
-  },
-];
-
-const METRIC_TOGGLES: ToggleRowSpec[] = [
-  {
-    key: 'showDescription',
-    label: 'Описание погоды словами',
-    desc: 'Например: «Пасмурно», «Небольшой снег»',
-  },
-  { key: 'showFeelsLike', label: 'Ощущается как', desc: 'В сводке, таблицах и подсказках' },
-  { key: 'showWind', label: 'Ветер и направление', desc: 'Скорость со стрелкой направления' },
-  {
-    key: 'showWindGusts',
-    label: 'Порывы ветра',
-    desc: 'Доп. метка, когда порывы заметно выше среднего',
-  },
-  { key: 'showHumidity', label: 'Влажность', desc: 'В карточках, таблицах и поповере' },
-  { key: 'showPressure', label: 'Давление', desc: 'В выбранных единицах (мм рт. ст. / гПа)' },
-  { key: 'showPrecipitation', label: 'Осадки (мм / %)', desc: 'На графике, в часах и таблицах' },
-  { key: 'showDaylight', label: 'Световой день (дуга)', desc: 'Восход, длительность и закат' },
-  { key: 'showUvIndex', label: 'УФ-индекс', desc: 'В виджетах, карточках и поповере' },
-  {
-    key: 'showAirQuality',
-    label: 'Качество воздуха (AQI)',
-    desc: 'При выключении не шлёт запросы в Air Quality API',
-  },
-  {
-    key: 'showWaterTemp',
-    label: 'Температура воды',
-    desc: 'Open-Meteo Marine. Для городов без моря сама скрывается',
-  },
-  {
-    key: 'showMoonPhase',
-    label: 'Фаза луны',
-    desc: 'Считается локально по формуле без сетевых запросов',
-  },
-];
-
-const EXTRA_TOGGLES: ToggleRowSpec[] = [
-  {
-    key: 'hideUvOnHomeWhenLow',
-    label: 'Скрывать УФ до 2 включительно',
-    desc: 'В пасмурные месяцы карточка не занимает место, а при более высоком УФ появляется сама',
-  },
-  {
-    key: 'enableGeolocation',
-    label: 'Показывать «Найти меня»',
-    desc: 'Координаты запрашиваются только при нажатии на кнопку',
-  },
-  {
-    key: 'weatherAnimations',
-    label: 'Анимация погоды',
-    desc: 'Блики воды и движение осадков на фоне; учитывает системное уменьшение движения',
-  },
-];
-
-const MINI_MAP_POSITIONS: Array<{ value: MiniMapPosition; label: string }> = [
-  { value: 'below-hourly', label: 'Под часами' },
-  { value: 'below-hero', label: 'Под сводкой' },
-  { value: 'auto', label: 'Авто' },
+const EXTRA_TOGGLE_KEYS: ReadonlyArray<keyof ModuleToggles> = [
+  'hideUvOnHomeWhenLow',
+  'enableGeolocation',
+  'weatherAnimations',
 ];
 
 function formatClockTime(ts: number | null): string | null {
   if (!ts || !Number.isFinite(ts) || ts <= 0) return null;
   try {
-    return new Intl.DateTimeFormat('ru-RU', {
+    return new Intl.DateTimeFormat(t.locale, {
       hour: '2-digit',
       minute: '2-digit',
       hourCycle: 'h23',
@@ -168,10 +93,10 @@ function formatClockTime(ts: number | null): string | null {
 function formatUpdatedTime(ts: number | null, fromCache: boolean): string {
   const formatted = formatClockTime(ts);
   if (fromCache) {
-    return formatted ? `Сохранённая копия от ${formatted}` : 'Показана сохранённая копия';
+    return formatted ? fmt(t.settings.cachedCopyAt, { time: formatted }) : t.settings.cachedCopy;
   }
-  if (!ts || ts <= 0) return 'Ещё не обновлялось';
-  return formatted ? `Обновлено в ${formatted}` : 'Данные загружены';
+  if (!ts || ts <= 0) return t.settings.updatedNever;
+  return formatted ? fmt(t.settings.updatedAt, { time: formatted }) : t.settings.updatedLoaded;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
@@ -205,21 +130,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     });
   };
 
+  const miniMapPositions: Array<{ value: MiniMapPosition; label: string }> = [
+    { value: 'below-hourly', label: t.settings.miniMapBelowHourly },
+    { value: 'below-hero', label: t.settings.miniMapBelowHero },
+    { value: 'auto', label: t.settings.miniMapAuto },
+  ];
+
   const renderToggleGroup = (
     title: string,
-    subtitle: string,
-    rows: ToggleRowSpec[],
+    subtitle: string | undefined,
+    keys: ReadonlyArray<keyof ModuleToggles>,
     includeMapPlacement = false
   ) => (
     <section className="card section-card">
       <div className="section-header">
         <div>
           <h2>{title}</h2>
-          <p className="section-sub">{subtitle}</p>
+          {subtitle && <p className="section-sub">{subtitle}</p>}
         </div>
       </div>
       <div className="settings-list">
-        {rows.map((row) => {
+        {keys.map(makeToggleRow).map((row) => {
           const checked = settings.toggles[row.key];
           return (
             <React.Fragment key={row.key}>
@@ -248,9 +179,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 checked &&
                 settings.toggles.tabMap && (
                   <div className="settings-placement">
-                    <span className="seg-label">Где показать карту</span>
+                    <span className="seg-label">{t.settings.miniMapPlacementLabel}</span>
                     <div className="seg-control">
-                      {MINI_MAP_POSITIONS.map((opt) => (
+                      {miniMapPositions.map((opt) => (
                         <button
                           key={opt.value}
                           type="button"
@@ -265,10 +196,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                       ))}
                     </div>
                     {settings.miniMapPosition === 'auto' && (
-                      <span className="settings-row-desc">
-                        Если в ближайшие 2 часа ожидаются осадки, карта появится сразу под текущей
-                        погодой. В остальное время — под почасовым прогнозом.
-                      </span>
+                      <span className="settings-row-desc">{t.settings.miniMapAutoDesc}</span>
                     )}
                   </div>
                 )}
@@ -282,7 +210,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   return (
     <div className="view-stack">
       <div className="settings-page-head">
-        <h1>Настройки</h1>
+        <h1>{t.settings.title}</h1>
         <button
           type="button"
           className="text-link settings-reset-btn"
@@ -292,25 +220,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           }}
         >
           <RotateCcw size={15} />
-          <span>Сбросить</span>
+          <span>{t.settings.reset}</span>
         </button>
       </div>
 
       <section className="card section-card">
         <div className="section-header">
           <div>
-            <h2>Оформление и данные</h2>
-            <p className="section-sub">
-              Настройки сохраняются локально; выключенные модули не дёргают лишние API
-            </p>
+            <h2>{t.settings.appearanceTitle}</h2>
           </div>
         </div>
 
         <div className="theme-swatches">
           {(
             [
-              ['light', 'Светлая'],
-              ['dark', 'Тёмная'],
+              ['light', t.settings.themeLight],
+              ['dark', t.settings.themeDark],
             ] as Array<[ThemeMode, string]>
           ).map(([val, lbl]) => (
             <button
@@ -338,7 +263,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
         <div className="settings-refresh-row">
           <div className="settings-row-text">
-            <span className="settings-row-label">Обновление прогноза</span>
+            <span id="settings-language-label" className="settings-row-label">
+              {t.settings.languageLabel}
+            </span>
+          </div>
+          <LanguagePicker
+            variant="settings"
+            labelledBy="settings-language-label"
+            value={settings.language}
+            onChange={(language) => onUpdate({ ...settings, language })}
+          />
+        </div>
+
+        <div className="settings-refresh-row">
+          <div className="settings-row-text">
+            <span className="settings-row-label">{t.settings.refreshLabel}</span>
             <span className="settings-row-desc">
               {formatUpdatedTime(lastUpdatedAt, forecastFromCache)}
             </span>
@@ -350,7 +289,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             disabled={forecastLoading}
           >
             <RefreshCw size={15} className={forecastLoading ? 'is-spinning' : ''} />
-            <span>{forecastLoading ? 'Обновляю…' : 'Обновить'}</span>
+            <span>{forecastLoading ? t.settings.refreshingButton : t.settings.refreshButton}</span>
           </button>
         </div>
 
@@ -358,15 +297,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="info-banner is-error settings-refresh-feedback" role="alert">
             <span>
               {hasForecast
-                ? `Не удалось обновить прогноз. ${forecastError} Показаны ранее загруженные данные.`
-                : `Не удалось загрузить прогноз. ${forecastError}`}
+                ? fmt(t.settings.refreshErrorWithCache, { error: forecastError })
+                : fmt(t.settings.refreshErrorNoCache, { error: forecastError })}
             </span>
           </div>
         ) : forecastFromCache && hasForecast ? (
           <div className="info-banner settings-refresh-feedback" role="status" aria-live="polite">
             <span>
-              Нет связи с сервером погоды. Показаны сохранённые данные
-              {formatClockTime(lastUpdatedAt) ? ` от ${formatClockTime(lastUpdatedAt)}` : ''}.
+              {fmt(t.settings.offlineCachedBanner, {
+                atTime: formatClockTime(lastUpdatedAt)
+                  ? fmt(t.settings.offlineCachedAt, { time: formatClockTime(lastUpdatedAt)! })
+                  : '',
+              })}
             </span>
           </div>
         ) : null}
@@ -375,18 +317,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <section className="card section-card">
         <div className="section-header">
           <div>
-            <h2>Единицы измерения</h2>
+            <h2>{t.settings.unitsTitle}</h2>
           </div>
         </div>
 
         <div className="settings-segmented-grid">
           <div className="seg-group">
-            <span className="seg-label">Температура</span>
+            <span className="seg-label">{t.settings.unitTemp}</span>
             <div className="seg-control">
               {(
                 [
-                  ['c', '°C'],
-                  ['f', '°F'],
+                  ['c', t.units.tempC],
+                  ['f', t.units.tempF],
                 ] as Array<[TempUnit, string]>
               ).map(([val, lbl]) => (
                 <button
@@ -403,12 +345,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <div className="seg-group">
-            <span className="seg-label">Скорость ветра</span>
+            <span className="seg-label">{t.settings.unitWind}</span>
             <div className="seg-control">
               {(
                 [
-                  ['ms', 'м/с'],
-                  ['kmh', 'км/ч'],
+                  ['ms', t.units.windMs],
+                  ['kmh', t.units.windKmh],
                 ] as Array<[WindUnit, string]>
               ).map(([val, lbl]) => (
                 <button
@@ -425,12 +367,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
 
           <div className="seg-group">
-            <span className="seg-label">Давление</span>
+            <span className="seg-label">{t.settings.unitPressure}</span>
             <div className="seg-control">
               {(
                 [
-                  ['mmhg', 'мм рт. ст.'],
-                  ['hpa', 'гПа'],
+                  ['mmhg', t.units.pressureMmhg],
+                  ['hpa', t.units.pressureHpa],
                 ] as Array<[PressureUnit, string]>
               ).map(([val, lbl]) => (
                 <button
@@ -448,26 +390,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </div>
       </section>
 
-      {renderToggleGroup('Разделы навигации', 'Скрой ненужные вкладки из меню', TAB_TOGGLES)}
+      {renderToggleGroup(t.settings.groupTabsTitle, t.settings.groupTabsSub, TAB_TOGGLE_KEYS)}
       {settings.toggles.tabMap &&
         renderToggleGroup(
-          'Слои на карте',
-          'Выбирай, какие погодные слои показывать в разделе «Карта»',
-          MAP_LAYER_TOGGLES
+          t.settings.groupMapLayersTitle,
+          t.settings.groupMapLayersSub,
+          MAP_LAYER_TOGGLE_KEYS
         )}
       {settings.toggles.tabMap &&
         renderToggleGroup(
-          'Управление на карте',
-          'Кнопки масштаба и раскладка для одной руки',
-          MAP_CONTROL_TOGGLES
+          t.settings.groupMapControlsTitle,
+          t.settings.groupMapControlsSub,
+          MAP_CONTROL_TOGGLE_KEYS
         )}
-      {renderToggleGroup('На главной', 'Собери свой главный экран', HOME_TOGGLES, true)}
+      {renderToggleGroup(t.settings.groupHomeTitle, t.settings.groupHomeSub, HOME_TOGGLE_KEYS, true)}
       {renderToggleGroup(
-        'Показатели',
-        'Действует сразу везде: в таблицах, карточках и подсказках',
-        METRIC_TOGGLES
+        t.settings.groupMetricsTitle,
+        t.settings.groupMetricsSub,
+        METRIC_TOGGLE_KEYS
       )}
-      {renderToggleGroup('Дополнительно', 'Сезонное поведение, геолокация и эффекты', EXTRA_TOGGLES)}
+      {renderToggleGroup(t.settings.groupExtraTitle, undefined, EXTRA_TOGGLE_KEYS)}
 
       {resetConfirmOpen && (
         <div
@@ -485,21 +427,18 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             aria-labelledby="reset-settings-modal-title"
           >
             <div className="modal-header">
-              <h2 id="reset-settings-modal-title">Сбросить настройки?</h2>
+              <h2 id="reset-settings-modal-title">{t.settings.resetModalTitle}</h2>
               <button
                 type="button"
                 className="modal-close-btn"
                 onClick={() => setResetConfirmOpen(false)}
-                aria-label="Закрыть"
-                title="Закрыть"
+                aria-label={t.common.close}
+                title={t.common.close}
               >
                 <X size={19} />
               </button>
             </div>
-            <p className="modal-confirm-text">
-              Оформление, единицы измерения и виджеты вернутся к исходным значениям. Избранные
-              города сохранятся.
-            </p>
+            <p className="modal-confirm-text">{t.settings.resetModalText}</p>
             <div className="modal-confirm-actions">
               <button
                 ref={resetCancelRef}
@@ -507,17 +446,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 className="modal-cancel-btn"
                 onClick={() => setResetConfirmOpen(false)}
               >
-                Отмена
+                {t.common.cancel}
               </button>
               <button
                 type="button"
                 className="modal-primary-btn"
                 onClick={() => {
-                  onUpdate(createDefaultSettings());
+                  onUpdate(createDefaultSettings(settings.language));
                   setResetConfirmOpen(false);
                 }}
               >
-                Сбросить
+                {t.settings.reset}
               </button>
             </div>
           </section>

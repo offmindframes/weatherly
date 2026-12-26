@@ -1,3 +1,5 @@
+import { t } from '../i18n';
+
 export interface MoonPhaseInfo {
   phase: number; // 0..1 (0 new, 0.5 full)
   illumination: number; // 0..100
@@ -17,25 +19,25 @@ export function getMoonPhase(dateStr: string): MoonPhaseInfo {
   const illumination = Math.round(((1 - Math.cos(phase * Math.PI * 2)) / 2) * 100);
 
   if (phase < 0.035 || phase > 0.965) {
-    return { phase, illumination, label: 'Новолуние', emoji: '🌑' };
+    return { phase, illumination, label: t.moon.newMoon, emoji: '🌑' };
   }
   if (phase < 0.22) {
-    return { phase, illumination, label: 'Растущий серп', emoji: '🌒' };
+    return { phase, illumination, label: t.moon.waxingCrescent, emoji: '🌒' };
   }
   if (phase < 0.28) {
-    return { phase, illumination, label: 'Первая четверть', emoji: '🌓' };
+    return { phase, illumination, label: t.moon.firstQuarter, emoji: '🌓' };
   }
   if (phase < 0.465) {
-    return { phase, illumination, label: 'Растущая луна', emoji: '🌔' };
+    return { phase, illumination, label: t.moon.waxingGibbous, emoji: '🌔' };
   }
   if (phase < 0.535) {
-    return { phase, illumination, label: 'Полнолуние', emoji: '🌕' };
+    return { phase, illumination, label: t.moon.fullMoon, emoji: '🌕' };
   }
   if (phase < 0.72) {
-    return { phase, illumination, label: 'Убывающая луна', emoji: '🌖' };
+    return { phase, illumination, label: t.moon.waningGibbous, emoji: '🌖' };
   }
   if (phase < 0.78) {
-    return { phase, illumination, label: 'Последняя четверть', emoji: '🌗' };
+    return { phase, illumination, label: t.moon.lastQuarter, emoji: '🌗' };
   }
-  return { phase, illumination, label: 'Убывающий серп', emoji: '🌘' };
+  return { phase, illumination, label: t.moon.waningCrescent, emoji: '🌘' };
 }

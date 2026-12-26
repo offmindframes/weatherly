@@ -3,6 +3,25 @@ export type TempUnit = 'c' | 'f';
 export type WindUnit = 'ms' | 'kmh';
 export type PressureUnit = 'mmhg' | 'hpa';
 export type MiniMapPosition = 'below-hourly' | 'below-hero' | 'auto';
+export type LanguageCode =
+  | 'ru'
+  | 'en'
+  | 'de'
+  | 'fr'
+  | 'es'
+  | 'it'
+  | 'pt'
+  | 'pl'
+  | 'tr'
+  | 'zh-CN'
+  | 'zh-TW'
+  | 'ja'
+  | 'ko'
+  | 'vi'
+  | 'th'
+  | 'id'
+  | 'hi'
+  | 'bn';
 
 export type ViewId = 'home' | 'map' | 'thirty-day' | 'uv' | 'settings';
 
@@ -17,11 +36,13 @@ export type MapLayerId =
 export interface City {
   id: string;
   name: string;
+  district?: string;
   region?: string;
   country?: string;
   latitude: number;
   longitude: number;
   timezone?: string;
+  nameLang?: LanguageCode;
 }
 
 export interface ModuleToggles {
@@ -71,6 +92,7 @@ export interface ModuleToggles {
 
 export interface AppSettings {
   theme: ThemeMode;
+  language: LanguageCode;
   tempUnit: TempUnit;
   windUnit: WindUnit;
   pressureUnit: PressureUnit;

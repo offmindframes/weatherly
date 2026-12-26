@@ -1,4 +1,5 @@
 import React from 'react';
+import { t } from '../i18n';
 import { formatDuration, formatHourFromIso, getPolarDaylightState } from '../utils/format';
 
 interface DaylightArcProps {
@@ -74,7 +75,7 @@ export const DaylightArc: React.FC<DaylightArcProps> = ({
 
   return (
     <div className="daylight-arc">
-      <div className="daylight-arc-label">Световой день</div>
+      <div className="daylight-arc-label">{t.dayCard.daylightLabel}</div>
       <div className="daylight-arc-duration">{formatDuration(durationSeconds)}</div>
       <svg viewBox={`0 0 ${w} ${h}`} className="daylight-arc-svg" aria-hidden="true">
         <line x1={0} y1={cy} x2={w} y2={cy} stroke="var(--edge)" strokeWidth="2" />
@@ -98,16 +99,16 @@ export const DaylightArc: React.FC<DaylightArcProps> = ({
       </svg>
 
       {polar === 'polar-night' ? (
-        <div className="daylight-arc-polar-note">Солнце не восходит</div>
+        <div className="daylight-arc-polar-note">{t.dates.sunNeverRises}</div>
       ) : polar === 'polar-day' ? (
-        <div className="daylight-arc-polar-note">Солнце не заходит</div>
+        <div className="daylight-arc-polar-note">{t.dates.sunNeverSets}</div>
       ) : (
         <div className="daylight-arc-times">
-          <span className="daylight-arc-endpoint" title="Восход">
+          <span className="daylight-arc-endpoint" title={t.dayCard.sunrise}>
             <SunHorizonIcon direction="up" />
             <span>{formatHourFromIso(sunrise)}</span>
           </span>
-          <span className="daylight-arc-endpoint" title="Закат">
+          <span className="daylight-arc-endpoint" title={t.dayCard.sunset}>
             <SunHorizonIcon direction="down" />
             <span>{formatHourFromIso(sunset)}</span>
           </span>

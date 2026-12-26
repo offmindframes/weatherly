@@ -1,7 +1,8 @@
 import { deltaTimeHoursAt, getColorScale } from '@openmeteo/weather-map-layer';
 import type * as maplibregl from 'maplibre-gl';
-import type { MapLayerId, PressureUnit, WindUnit } from '../types/weather';
-import { convertPressure, convertTemp } from '../utils/format';
+import { fmt, getActiveLanguage, LANGUAGE_META_MAP, t } from '../i18n';
+import type { LanguageCode, MapLayerId, PressureUnit, WindUnit } from '../types/weather';
+import { convertPressure, convertTemp, formatDecimal } from '../utils/format';
 import { CUSTOM_OM_COLOR_SCALES } from './mapProtocol';
 
 export interface SpatialModelManifest {
@@ -22,14 +23,26 @@ export interface MapLayerMeta {
   attributionNote?: string;
 }
 
-export const MAP_LAYERS: MapLayerMeta[] = [
-  { id: 'precipitation', label: 'Осадки', variable: 'precipitation', opacity: 0.78 },
-  { id: 'temperature', label: 'Температура', variable: 'temperature_2m', opacity: 0.62 },
-  { id: 'wind', label: 'Ветер', variable: 'wind_speed_10m', opacity: 0.56, arrows: false },
-  { id: 'pressure', label: 'Давление', variable: 'pressure_msl', opacity: 0.54, contours: true },
-  { id: 'snow_depth', label: 'Глубина снега', variable: 'snow_depth', opacity: 0.72 },
-  { id: 'air_quality', label: 'Воздух (PM2.5)', variable: 'pm2_5', opacity: 0.68 },
+const MAP_LAYER_SPECS: Array<Omit<MapLayerMeta, 'label'>> = [
+  { id: 'precipitation', variable: 'precipitation', opacity: 0.78 },
+  { id: 'temperature', variable: 'temperature_2m', opacity: 0.62 },
+  { id: 'wind', variable: 'wind_speed_10m', opacity: 0.56, arrows: false },
+  { id: 'pressure', variable: 'pressure_msl', opacity: 0.54, contours: true },
+  { id: 'snow_depth', variable: 'snow_depth', opacity: 0.72 },
+  { id: 'air_quality', variable: 'pm2_5', opacity: 0.68 },
 ];
+
+export function getMapLayers(): MapLayerMeta[] {
+  return MAP_LAYER_SPECS.map((spec) => ({
+    ...spec,
+    label: t.map.layers[spec.id],
+  }));
+}
+
+export function getMapLayerMeta(layerId: MapLayerId): MapLayerMeta {
+  const spec = MAP_LAYER_SPECS.find((l) => l.id === layerId) ?? MAP_LAYER_SPECS[0];
+  return { ...spec, label: t.map.layers[spec.id] };
+}
 
 const PRIMARY_MODEL = {
   modelId: 'ecmwf_ifs',
@@ -95,7 +108,7 @@ async function fetchOneManifest(spec: { modelId: string; baseUrl: string }): Pro
       json.variables.length === 0 ||
       !json.variables.every((v) => typeof v === 'string')
     ) {
-      throw new Error(`Некорректный манифест ${spec.modelId}`);
+      throw new Error(fmt(t.map.invalidManifestError, { modelId: spec.modelId }));
     }
     return {
       modelId: spec.modelId,
@@ -137,7 +150,7 @@ export async function fetchSpatialManifests(force = false): Promise<SpatialModel
     }
 
     if (manifests.length === 0) {
-      throw new Error('Не удалось загрузить манифест погодной карты Open-Meteo');
+      throw new Error(t.map.manifestError);
     }
 
     manifestCache = {
@@ -156,7 +169,7 @@ export function resolveManifestForLayer(
   manifests: SpatialModelManifest[],
   layerId: MapLayerId
 ): SpatialModelManifest | null {
-  const layer = MAP_LAYERS.find((l) => l.id === layerId) ?? MAP_LAYERS[0];
+  const layer = MAP_LAYER_SPECS.find((l) => l.id === layerId) ?? MAP_LAYER_SPECS[0];
   const needs =
     layer.variable === 'wind_speed_10m'
       ? (m: SpatialModelManifest) =>
@@ -251,7 +264,7 @@ export function buildOmLayerUrl(
   dark: boolean,
   options: { contours?: boolean } = {}
 ): string {
-  const layer = MAP_LAYERS.find((l) => l.id === layerId) ?? MAP_LAYERS[0];
+  const layer = MAP_LAYER_SPECS.find((l) => l.id === layerId) ?? MAP_LAYER_SPECS[0];
   const valid = new Date(validTimeIso);
   const fileUrl = buildOmFileUrl(manifest, validTimeIso);
 
@@ -333,7 +346,7 @@ function formatLegendTickValue(
   switch (layerId) {
     case 'precipitation':
       return rawVal < 1 || !Number.isInteger(rawVal)
-        ? String(rawVal).replace('.', ',')
+        ? formatDecimal(rawVal)
         : String(rawVal);
     case 'temperature': {
       const v = Math.round(convertTemp(rawVal, units.temp));
@@ -359,17 +372,17 @@ export function buildLegendForLayer(
   dark: boolean,
   units: { temp: 'c' | 'f'; wind: WindUnit; pressure: PressureUnit }
 ): LegendConfig {
-  const layer = MAP_LAYERS.find((l) => l.id === layerId) ?? MAP_LAYERS[0];
+  const layer = MAP_LAYER_SPECS.find((l) => l.id === layerId) ?? MAP_LAYER_SPECS[0];
   const scale = getColorScale(layer.variable, dark, CUSTOM_OM_COLOR_SCALES);
   const spec = LAYER_LEGEND_SPECS[layerId];
 
   const unitLabel: Record<MapLayerId, string> = {
-    precipitation: 'мм/ч',
-    temperature: units.temp === 'f' ? '°F' : '°C',
-    wind: units.wind === 'kmh' ? 'км/ч' : 'м/с',
-    pressure: units.pressure === 'mmhg' ? 'мм рт. ст.' : 'гПа',
-    snow_depth: 'см',
-    air_quality: 'мкг/м³',
+    precipitation: t.units.precipMmPerHour,
+    temperature: units.temp === 'f' ? t.units.tempF : t.units.tempC,
+    wind: units.wind === 'kmh' ? t.units.windKmh : t.units.windMs,
+    pressure: units.pressure === 'mmhg' ? t.units.pressureMmhg : t.units.pressureHpa,
+    snow_depth: t.units.snowCm,
+    air_quality: t.units.airPmUnit,
   };
 
   if (scale.type !== 'breakpoint' || !scale.breakpoints.length) {
@@ -425,9 +438,14 @@ export function buildLegendForLayer(
   };
 }
 
-export function applyRussianLabels(map: maplibregl.Map): void {
+export function applyLocalizedLabels(map: maplibregl.Map, language?: LanguageCode): void {
   const style = map.getStyle();
   if (!style?.layers) return;
+  const langMeta = LANGUAGE_META_MAP[language ?? getActiveLanguage()];
+  const expr = [
+    'coalesce',
+    ...langMeta.mapLabelKeys.map((k) => ['get', k]),
+  ] as unknown as maplibregl.ExpressionSpecification;
   for (const layer of style.layers) {
     if (layer.type !== 'symbol') continue;
     const textField = layer.layout && 'text-field' in layer.layout ? layer.layout['text-field'] : undefined;
@@ -435,12 +453,7 @@ export function applyRussianLabels(map: maplibregl.Map): void {
     const serialized = JSON.stringify(textField);
     if (serialized.includes('name')) {
       try {
-        map.setLayoutProperty(layer.id, 'text-field', [
-          'coalesce',
-          ['get', 'name:ru'],
-          ['get', 'name'],
-          ['get', 'name:en'],
-        ]);
+        map.setLayoutProperty(layer.id, 'text-field', expr);
       } catch {
         // skip layers that reject custom expression
       }
@@ -568,8 +581,8 @@ export function applyNeutralBasemap(map: maplibregl.Map): void {
   }
 }
 
-export function customizeBasemapStyle(map: maplibregl.Map): void {
-  applyRussianLabels(map);
+export function customizeBasemapStyle(map: maplibregl.Map, language?: LanguageCode): void {
+  applyLocalizedLabels(map, language);
   applyNeutralBasemap(map);
 }
 
