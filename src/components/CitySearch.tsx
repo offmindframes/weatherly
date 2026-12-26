@@ -52,15 +52,51 @@ export const CitySearchModal: React.FC<CitySearchModalProps> = ({
     error: null,
   });
   const [loading, setLoading] = useState(false);
+  const [viewportBox, setViewportBox] = useState<{
+    top: number;
+    height: number;
+    keyboardOpen: boolean;
+  } | null>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const lastRetrySeqRef = useRef(0);
+  const isTouchDevice =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
 
   useModalFocusTrap(open, dialogRef, {
-    initialFocusRef: inputRef,
+    initialFocusRef: isTouchDevice ? dialogRef : inputRef,
     returnFocusRef,
     onEscape: onClose,
   });
+
+  useEffect(() => {
+    if (!open) {
+      setViewportBox(null);
+      return;
+    }
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    const baselineHeight = Math.max(window.innerHeight, vv.height);
+    const updateViewport = () => {
+      const height = Math.round(vv.height);
+      const top = Math.max(0, Math.round(vv.offsetTop));
+      const keyboardOpen = baselineHeight - height > 100 || window.innerHeight - height > 100;
+      setViewportBox({ top, height, keyboardOpen });
+    };
+
+    updateViewport();
+    vv.addEventListener('resize', updateViewport);
+    vv.addEventListener('scroll', updateViewport);
+    window.addEventListener('resize', updateViewport);
+    return () => {
+      vv.removeEventListener('resize', updateViewport);
+      vv.removeEventListener('scroll', updateViewport);
+      window.removeEventListener('resize', updateViewport);
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) {
@@ -144,9 +180,19 @@ export const CitySearchModal: React.FC<CitySearchModalProps> = ({
   const searchError = searchResult.query === trimmedQuery ? searchResult.error : null;
   const itemsToRender = trimmedQuery.length >= 2 ? matchedResults : favorites;
 
+  const shadeStyle: React.CSSProperties | undefined =
+    viewportBox && (isTouchDevice || viewportBox.keyboardOpen || viewportBox.top > 0)
+      ? {
+          top: `${viewportBox.top}px`,
+          height: `${viewportBox.height}px`,
+          bottom: 'auto',
+        }
+      : undefined;
+
   return (
     <div
-      className="modal-shade"
+      className={`modal-shade${viewportBox?.keyboardOpen ? ' is-keyboard-open' : ''}`}
+      style={shadeStyle}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
