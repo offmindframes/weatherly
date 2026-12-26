@@ -7,17 +7,18 @@ A minimalist, modular weather app powered by open data from **Open-Meteo** and v
 
 ## Features
 
-- **Current weather & hourly forecast** — temperature, feels-like, precipitation, wind, pressure, humidity, cloud cover, dew point, sunrise/sunset.
-- **10-day & 30-day forecasts** — detailed breakdown by time of day, temperature chart, and 10-year climate averages from Open-Meteo Archive (ERA5).
+- **Current weather & hourly forecast** — dynamic sky canvas matching current conditions and time of day, feels-like, precipitation, wind, pressure, humidity, cloud cover, dew point, sunrise/sunset, and lunar phase.
+- **16-day & 30-day forecasts** — 10-day temperature spline chart, 16-day detailed breakdown by time of day, and a 30-day calendar combining forecasts with 10-year climate averages from Open-Meteo Archive (ERA5).
 - **Interactive weather map** — precipitation, temperature, wind (with particle animation), pressure (with isobars), and snow depth layers built on MapLibre GL and `@openmeteo/weather-map-layer`.
-- **Optional modules (configurable in settings)** — UV index, air quality (AQI), and water temperature (Open-Meteo Marine).
-- **City search & favorites** — persistent preferences, measurement units (`°C/°F`, `m/s` / `km/h`, `mmHg` / `hPa`), and light/dark theme.
+- **18 languages (i18n)** — automatic system language detection, in-app language picker, localized weather/UV/lunar labels, localized OpenFreeMap basemap labels, and automatic saved-city re-localization (`en`, `ru`, `de`, `fr`, `es`, `it`, `pt`, `pl`, `tr`, `zh-CN`, `zh-TW`, `ja`, `ko`, `vi`, `th`, `id`, `hi`, `bn`).
+- **Location, search & favorites** — geolocation with reverse geocoding (OSM Nominatim + BigDataCloud fallback) including district names, city search with Nominatim fallback, live temperatures in favorites, and offline cache support.
+- **Desktop & mobile ready** — responsive mobile layout, swipeable day details, pull-to-refresh, light/dark themes, and configurable modules (UV index, air quality / AQI, water temperature) and units (`°C/°F`, `m/s` / `km/h`, `mmHg` / `hPa`).
 
 ## Tech Stack
 
 - **Frontend:** React 19, TypeScript, Vite 8, `vite-plugin-pwa`, MapLibre GL, Lucide Icons
-- **Desktop:** Tauri 2 (Rust)
-- **Data & Maps:** [Open-Meteo](https://open-meteo.com/) (Forecast, Geocoding, Air Quality, Marine, Archive, Spatial `.om`) and [OpenFreeMap](https://openfreemap.org/)
+- **Desktop & Mobile:** Tauri 2 (Rust)
+- **Data & Maps:** [Open-Meteo](https://open-meteo.com/) (Forecast, Geocoding, Air Quality, Marine, Archive, Spatial `.om`), [OpenFreeMap](https://openfreemap.org/), [OSM Nominatim](https://nominatim.openstreetmap.org/), and BigDataCloud
 
 ## Getting Started
 
