@@ -138,6 +138,7 @@ export interface ForecastData {
   timezoneAbbreviation: string;
   utcOffsetSeconds: number;
   fetchedAt: number;
+  fromCache?: boolean;
   current: CurrentWeather;
   hourly: HourlyPoint[];
   daily: DailyRaw[];

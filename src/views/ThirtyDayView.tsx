@@ -29,6 +29,7 @@ import {
   windDirectionLabel,
 } from '../utils/format';
 import { getMoonPhase } from '../utils/moon';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import { getUvLevel, roundUvIndex } from '../utils/uv';
 import { describeWmo } from '../utils/wmo';
 
@@ -68,6 +69,9 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
 }) => {
   const [sheetDate, setSheetDate] = useState<string | null>(null);
   const lastPointerTypeRef = useRef<string>('mouse');
+  const sheetDialogRef = useRef<HTMLElement>(null);
+  const sheetTriggerRef = useRef<HTMLElement | null>(null);
+  const skipSheetRestoreFocusRef = useRef(false);
 
   const dayMap = useMemo(() => {
     const m = new Map<string, UnifiedDay>();
@@ -146,24 +150,19 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
     }
   }, [sheetDate, sheetDay]);
 
-  // Dismiss summary sheet on Escape
-  useEffect(() => {
-    if (!sheetDay) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setSheetDate(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [sheetDay]);
+  useModalFocusTrap(Boolean(sheetDay), sheetDialogRef, {
+    returnFocusRef: sheetTriggerRef,
+    skipRestoreFocusRef: skipSheetRestoreFocusRef,
+    onEscape: () => setSheetDate(null),
+  });
 
-  const handleCellClick = (date: string, day: UnifiedDay | undefined) => {
+  const handleCellClick = (date: string, day: UnifiedDay | undefined, triggerEl: HTMLElement) => {
     if (!day) return;
     onHoverDay(null, null);
     const isForecast = forecastDateSet.has(date);
     if (isMobile || lastPointerTypeRef.current === 'touch' || !isForecast) {
+      sheetTriggerRef.current = triggerEl;
+      skipSheetRestoreFocusRef.current = false;
       setSheetDate(date);
       return;
     }
@@ -234,7 +233,7 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
         )}
         {archiveError && (
           <div className="info-banner is-error">
-            Архивные средние временно недоступны: {archiveError}
+            Архивные средние временно недоступны. {archiveError}
           </div>
         )}
 
@@ -319,7 +318,7 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
                         ]
                           .filter(Boolean)
                           .join(' ')}
-                        onClick={() => handleCellClick(date, day)}
+                        onClick={(e) => handleCellClick(date, day, e.currentTarget)}
                         onMouseEnter={(e) => handleCellHover(day, e.currentTarget)}
                         onMouseLeave={() => onHoverDay(null, null)}
                         onFocus={(e) => handleCellFocus(day, e.currentTarget)}
@@ -383,6 +382,8 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
           }}
         >
           <section
+            ref={sheetDialogRef}
+            tabIndex={-1}
             className="modal-sheet cal-sheet"
             role="dialog"
             aria-modal="true"
@@ -549,6 +550,7 @@ export const ThirtyDayView: React.FC<ThirtyDayViewProps> = ({
                 className="modal-primary-btn cal-sheet-action"
                 onClick={() => {
                   const targetDate = sheetDay.date;
+                  skipSheetRestoreFocusRef.current = true;
                   setSheetDate(null);
                   if (isMobile && onOpenMobileDayDetails) {
                     onOpenMobileDayDetails(targetDate);

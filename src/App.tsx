@@ -53,7 +53,9 @@ import {
   ViewId,
 } from './types/weather';
 import { buildUnifiedDays } from './utils/forecastTransforms';
+import { formatRequestErrorRu } from './utils/errors';
 import { formatTemp } from './utils/format';
+import { triggerTapPulse } from './utils/tapPulse';
 import { useIsMobile } from './utils/useIsMobile';
 import { HomeView } from './views/HomeView';
 import { SettingsView } from './views/SettingsView';
@@ -114,6 +116,7 @@ export function App() {
   const noticeTimerRef = useRef<number | null>(null);
   const mobileDayDetailRef = useRef<MobileDayDetailState | null>(null);
   const searchOpenRef = useRef(false);
+  const searchTriggerRef = useRef<HTMLElement | null>(null);
   const skipNextPopRef = useRef(0);
   const pendingRestoreScrollRef = useRef<{
     scrollTop: number;
@@ -292,7 +295,7 @@ export function App() {
         if (ctrl.signal.aborted || reqId !== forecastReqIdRef.current) return;
         setForecastErrorEntry({
           cityKey: targetKey,
-          data: err instanceof Error ? err.message : 'Ошибка загрузки прогноза',
+          data: formatRequestErrorRu(err, 'forecast'),
         });
       } finally {
         if (!ctrl.signal.aborted && reqId === forecastReqIdRef.current) {
@@ -413,7 +416,8 @@ export function App() {
       );
       const dateRolledOver = cityDateNow != null && cityDateNow !== forecast.current.time.slice(0, 10);
       const hourRolledOver = cityHourNow != null && cityHourNow !== forecast.current.time.slice(0, 13);
-      const forecastStale = now - forecast.fetchedAt >= CACHE_TTL.forecast;
+      const forecastStale =
+        Boolean(forecast.fromCache) || now - forecast.fetchedAt >= CACHE_TTL.forecast;
 
       if (dateRolledOver || hourRolledOver || forecastStale) {
         void runForecastFetch(dateRolledOver);
@@ -484,7 +488,7 @@ export function App() {
         if (!ctrl.signal.aborted) {
           setArchiveErrorEntry({
             cityKey: targetKey,
-            data: err instanceof Error ? err.message : 'Ошибка загрузки архива',
+            data: formatRequestErrorRu(err, 'archive'),
           });
         }
       })
@@ -523,8 +527,10 @@ export function App() {
     return allDays.find((d) => d.date === hovered.date) ?? null;
   }, [hovered, allDays]);
 
-  const openSearchModal = useCallback(() => {
+  const openSearchModal = useCallback((trigger?: HTMLElement | null) => {
     if (searchOpenRef.current) return;
+    searchTriggerRef.current =
+      trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setSearchOpen(true);
     try {
       window.history.pushState(
@@ -856,17 +862,7 @@ export function App() {
   }, [runForecastFetch, runAirQualityFetch, runMarineFetch, needsAirQuality, needsMarine]);
 
   const pulseHeaderButton = useCallback((el: HTMLButtonElement, blurAfter: boolean) => {
-    el.classList.remove('is-tapped');
-    void el.offsetWidth;
-    el.classList.add('is-tapped');
-    el.addEventListener(
-      'animationend',
-      () => {
-        el.classList.remove('is-tapped');
-      },
-      { once: true }
-    );
-    if (blurAfter) el.blur();
+    triggerTapPulse(el, blurAfter);
   }, []);
 
   const handleGoHomeTop = useCallback(() => {
@@ -1002,7 +998,7 @@ export function App() {
           <button
             type="button"
             className="sidebar-add-btn"
-            onClick={openSearchModal}
+            onClick={(e) => openSearchModal(e.currentTarget)}
           >
             <Plus size={18} />
             <span>Добавить</span>
@@ -1042,8 +1038,9 @@ export function App() {
                 type="button"
                 className="header-btn header-find-btn"
                 onClick={(e) => {
-                  pulseHeaderButton(e.currentTarget, e.detail > 0);
-                  openSearchModal();
+                  const trigger = e.currentTarget;
+                  pulseHeaderButton(trigger, e.detail > 0);
+                  openSearchModal(trigger);
                 }}
                 aria-label={`Поиск города · ${activeCity.name}`}
                 title={`Поиск города · ${activeCity.name}`}
@@ -1163,9 +1160,35 @@ export function App() {
 
             {forecastError && forecast && view !== 'map' && view !== 'settings' && (
               <div className="view-stack" style={{ marginBottom: '12px' }}>
-                <div className="info-banner is-error stale-banner">
+                <div className="info-banner is-error stale-banner" role="alert">
                   <span>
-                    Не удалось обновить прогноз ({forecastError}). Показаны ранее загруженные данные.
+                    Не удалось обновить прогноз. {forecastError} Показаны ранее загруженные данные.
+                  </span>
+                  <button
+                    type="button"
+                    className="text-link"
+                    onClick={handleRefresh}
+                    disabled={forecastLoading}
+                  >
+                    Повторить
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!forecastError && forecast?.fromCache && view !== 'map' && view !== 'settings' && (
+              <div className="view-stack" style={{ marginBottom: '12px' }}>
+                <div className="info-banner stale-banner" role="status" aria-live="polite">
+                  <span>
+                    Нет связи с сервером погоды. Показаны сохранённые данные
+                    {forecast.fetchedAt > 0
+                      ? ` от ${new Intl.DateTimeFormat('ru-RU', {
+                          hour: '2-digit',
+                          minute: '2-digit',
+                          hourCycle: 'h23',
+                        }).format(new Date(forecast.fetchedAt))}`
+                      : ''}
+                    .
                   </span>
                   <button
                     type="button"
@@ -1193,14 +1216,17 @@ export function App() {
               <SettingsView
                 settings={settings}
                 forecastLoading={forecastLoading}
+                hasForecast={Boolean(forecast)}
                 lastUpdatedAt={forecast?.fetchedAt ?? null}
+                forecastFromCache={Boolean(forecast?.fromCache)}
+                forecastError={forecastError}
                 onUpdate={setSettings}
                 onRefresh={handleRefresh}
               />
             ) : forecastError && !forecast ? (
               <div className="view-stack">
-                <div className="card state-card">
-                  <h2>Не удалось загрузить погоду для {activeCity.name}</h2>
+                <div className="card state-card" role="alert">
+                  <h2>Не удалось загрузить погоду: {activeCity.name}</h2>
                   <p className="muted">{forecastError}</p>
                   <button type="button" className="primary-btn" onClick={handleRefresh}>
                     Повторить
@@ -1211,7 +1237,7 @@ export function App() {
               <div className="view-stack">
                 <div className="card state-card">
                   <div className="skeleton-spinner" />
-                  <p className="muted">Загружаю прогноз для {activeCity.name}…</p>
+                  <p className="muted">Загружаю прогноз: {activeCity.name}…</p>
                 </div>
               </div>
             ) : activeMobileDay ? (
@@ -1294,6 +1320,7 @@ export function App() {
         tempUnit={settings.tempUnit}
         enableGeolocation={settings.toggles.enableGeolocation}
         geoLoading={geoLoading}
+        returnFocusRef={searchTriggerRef}
         onClose={() => closeSearchModal()}
         onSelectCity={handleSelectCity}
         onToggleFavorite={handleToggleFavorite}

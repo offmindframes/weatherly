@@ -154,6 +154,31 @@ function pruneLocalStorageCache(now: number, maxEntries = MAX_LS_CACHE_ENTRIES):
   return removed;
 }
 
+function peekCachedFetchedAt(key: string): number | null {
+  const mem = memCache.get(key);
+  if (mem && isPlainObject(mem.data) && typeof mem.data.fetchedAt === 'number' && Number.isFinite(mem.data.fetchedAt)) {
+    return mem.data.fetchedAt;
+  }
+  const lsKey = `${CACHE_PREFIX}${key}`;
+  try {
+    const raw = localStorage.getItem(lsKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { data?: unknown };
+    if (
+      isPlainObject(parsed) &&
+      isPlainObject(parsed.data) &&
+      typeof parsed.data.fetchedAt === 'number' &&
+      Number.isFinite(parsed.data.fetchedAt) &&
+      parsed.data.fetchedAt > 0
+    ) {
+      return parsed.data.fetchedAt;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
 function readCache<T>(key: string, isValid: (value: unknown) => value is T): T | null {
   const now = Date.now();
   const mem = memCache.get(key);
@@ -312,7 +337,10 @@ export async function fetchFavoriteTempsBatch(
     timezone: 'auto',
   });
 
-  const raw = await fetchJson<unknown>(`${FORECAST_BASE}?${params.toString()}`, { signal });
+  const { data: raw, fromSwCache } = await fetchJsonWithMeta<unknown>(
+    `${FORECAST_BASE}?${params.toString()}`,
+    { signal }
+  );
   const list = Array.isArray(raw) ? raw : [raw];
 
   const now = Date.now();
@@ -330,16 +358,22 @@ export async function fetchFavoriteTempsBatch(
     loaded[key] = temp;
   }
 
-  if (Object.keys(loaded).length > 0) {
+  if (!fromSwCache && Object.keys(loaded).length > 0) {
     writeCache(FAV_TEMPS_CACHE_KEY, merged, CACHE_TTL.favTemps);
   }
   return loaded;
 }
 
-async function fetchJson<T>(
+interface FetchJsonResult<T> {
+  data: T;
+  fromSwCache: boolean;
+  cachedAt: number | null;
+}
+
+async function fetchJsonWithMeta<T>(
   url: string,
   options: { signal?: AbortSignal; force?: boolean } = {}
-): Promise<T> {
+): Promise<FetchJsonResult<T>> {
   const res = await fetch(url, {
     signal: options.signal,
     cache: options.force ? 'no-store' : 'default',
@@ -347,7 +381,20 @@ async function fetchJson<T>(
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}: ${res.statusText}`);
   }
-  return (await res.json()) as T;
+  const fromSwCache = res.headers.get('X-Weatherly-From-Cache') === '1';
+  const cachedAtHeader = res.headers.get('X-Weatherly-Cached-At');
+  const parsedCachedAt = cachedAtHeader != null ? Number(cachedAtHeader) : NaN;
+  const cachedAt = Number.isFinite(parsedCachedAt) && parsedCachedAt > 0 ? parsedCachedAt : null;
+  const data = (await res.json()) as T;
+  return { data, fromSwCache, cachedAt };
+}
+
+async function fetchJson<T>(
+  url: string,
+  options: { signal?: AbortSignal; force?: boolean } = {}
+): Promise<T> {
+  const result = await fetchJsonWithMeta<T>(url, options);
+  return result.data;
 }
 
 function isValidForecastData(v: unknown): v is ForecastData {
@@ -482,6 +529,7 @@ export async function fetchForecast(
   const pastDays = options.includePastDays ?? 6;
   const includeUv = options.includeUv ?? true;
   const key = `fc3.${coordKey(lat, lon)}.p${pastDays}.u${includeUv ? 1 : 0}`;
+  const previousCachedFetchedAt = peekCachedFetchedAt(key);
   if (!options.force) {
     const cached = readCache<ForecastData>(key, isValidForecastData);
     if (cached) {
@@ -551,10 +599,22 @@ export async function fetchForecast(
     forecast_days: '16',
   });
 
-  const raw = await fetchJson<OpenMeteoForecastResponse>(`${FORECAST_BASE}?${params}`, {
+  const {
+    data: raw,
+    fromSwCache,
+    cachedAt,
+  } = await fetchJsonWithMeta<OpenMeteoForecastResponse>(`${FORECAST_BASE}?${params}`, {
     signal: options.signal,
     force: options.force,
   });
+
+  if (fromSwCache) {
+    const localDateNow = getCurrentDateInTimezone(raw.timezone, raw.utc_offset_seconds);
+    const cachedDate = raw.current.time.slice(0, 10);
+    if (localDateNow && cachedDate !== localDateNow) {
+      throw new Error('Сохранённый прогноз устарел.');
+    }
+  }
 
   const hourly = (raw.hourly?.time ?? []).map((time, i) => {
     const rawIsDay = raw.hourly.is_day?.[i];
@@ -582,7 +642,8 @@ export async function fetchForecast(
     timezone: raw.timezone,
     timezoneAbbreviation: raw.timezone_abbreviation,
     utcOffsetSeconds: raw.utc_offset_seconds,
-    fetchedAt: Date.now(),
+    fetchedAt: fromSwCache ? (cachedAt ?? previousCachedFetchedAt ?? 0) : Date.now(),
+    ...(fromSwCache ? { fromCache: true } : {}),
     current: {
       time: raw.current.time,
       intervalSeconds: finiteOrNull(raw.current.interval),
@@ -634,7 +695,7 @@ export async function fetchForecast(
       })),
   };
 
-  if (!options.signal?.aborted) {
+  if (!fromSwCache && !options.signal?.aborted) {
     writeCache(key, data, CACHE_TTL.forecast);
   }
   return data;
@@ -658,6 +719,7 @@ export async function fetchAirQuality(
   options: { force?: boolean; signal?: AbortSignal } = {}
 ): Promise<AirQualityData> {
   const key = `aq2.${coordKey(lat, lon)}`;
+  const previousCachedFetchedAt = peekCachedFetchedAt(key);
   if (!options.force) {
     const cached = readCache<AirQualityData>(key, isValidAirQualityData);
     if (cached) return cached;
@@ -672,7 +734,11 @@ export async function fetchAirQuality(
     timezone: 'auto',
   });
 
-  const raw = await fetchJson<AirQualityResponse>(`${AIR_QUALITY_BASE}?${params}`, {
+  const {
+    data: raw,
+    fromSwCache,
+    cachedAt,
+  } = await fetchJsonWithMeta<AirQualityResponse>(`${AIR_QUALITY_BASE}?${params}`, {
     signal: options.signal,
     force: options.force,
   });
@@ -690,7 +756,7 @@ export async function fetchAirQuality(
   }
 
   const data: AirQualityData = {
-    fetchedAt: Date.now(),
+    fetchedAt: fromSwCache ? (cachedAt ?? previousCachedFetchedAt ?? 0) : Date.now(),
     currentAqi: finiteOrNull(raw.current?.european_aqi),
     pm25: finiteOrNull(raw.current?.pm2_5),
     pm10: finiteOrNull(raw.current?.pm10),
@@ -698,7 +764,7 @@ export async function fetchAirQuality(
     dailyAqiMaxByDate,
   };
 
-  if (!options.signal?.aborted) {
+  if (!fromSwCache && !options.signal?.aborted) {
     writeCache(key, data, CACHE_TTL.airQuality);
   }
   return data;
@@ -720,6 +786,7 @@ export async function fetchMarineWaterTemp(
   options: { force?: boolean; signal?: AbortSignal } = {}
 ): Promise<MarineData> {
   const key = `mr2.${coordKey(lat, lon)}`;
+  const previousCachedFetchedAt = peekCachedFetchedAt(key);
   if (!options.force) {
     const cached = readCache<MarineData>(key, isValidMarineData);
     if (cached) return cached;
@@ -735,7 +802,11 @@ export async function fetchMarineWaterTemp(
   });
 
   try {
-    const raw = await fetchJson<MarineResponse>(`${MARINE_BASE}?${params}`, {
+    const {
+      data: raw,
+      fromSwCache,
+      cachedAt,
+    } = await fetchJsonWithMeta<MarineResponse>(`${MARINE_BASE}?${params}`, {
       signal: options.signal,
       force: options.force,
     });
@@ -758,12 +829,12 @@ export async function fetchMarineWaterTemp(
     const currentWaterTemp = finiteOrNull(raw.current?.sea_surface_temperature);
     const available = currentWaterTemp != null || Object.keys(dailyWaterTempByDate).length > 0;
     const data: MarineData = {
-      fetchedAt: Date.now(),
+      fetchedAt: fromSwCache ? (cachedAt ?? previousCachedFetchedAt ?? 0) : Date.now(),
       available,
       currentWaterTemp,
       dailyWaterTempByDate,
     };
-    if (!options.signal?.aborted) {
+    if (!fromSwCache && !options.signal?.aborted) {
       writeCache(key, data, CACHE_TTL.marine);
     }
     return data;

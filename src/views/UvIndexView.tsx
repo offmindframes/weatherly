@@ -3,6 +3,7 @@ import { Glasses, Home, Shirt, SunMedium, Umbrella, X } from 'lucide-react';
 import { UvCharacter } from '../components/UvCharacter';
 import { ForecastData, HourlyPoint } from '../types/weather';
 import { formatDayMonthShort, formatHourFromIso, formatRelativeDayLabel } from '../utils/format';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 import {
   getUvLevel,
   roundUvIndex,
@@ -62,6 +63,8 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [modalLevelKey, setModalLevelKey] = useState<UvLevelKey | null>(null);
   const prevTodayIsoRef = useRef<string>(todayIso);
+  const uvModalDialogRef = useRef<HTMLElement>(null);
+  const uvModalTriggerRef = useRef<HTMLElement | null>(null);
 
   // Sync selected date on midnight rollover, timezone change, or when selected date leaves range
   useEffect(() => {
@@ -75,18 +78,10 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
     }
   }, [availableDays, selectedDate, todayIso]);
 
-  // Dismiss scale detail modal on Escape
-  useEffect(() => {
-    if (!modalLevelKey) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setModalLevelKey(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalLevelKey]);
+  useModalFocusTrap(modalLevelKey !== null, uvModalDialogRef, {
+    returnFocusRef: uvModalTriggerRef,
+    onEscape: () => setModalLevelKey(null),
+  });
 
   const activeDay =
     availableDays.find((d) => d.date === selectedDate) ??
@@ -463,7 +458,10 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
                 type="button"
                 className={`card uv-scale-card ${isCurrent ? 'is-current' : ''}`}
                 style={{ '--uv-tone': lvl.tone } as React.CSSProperties}
-                onClick={() => setModalLevelKey(lvl.key)}
+                onClick={(e) => {
+                  uvModalTriggerRef.current = e.currentTarget;
+                  setModalLevelKey(lvl.key);
+                }}
               >
                 <div className="uv-scale-top">
                   <span className="uv-scale-range tabular">{lvl.range}</span>
@@ -486,6 +484,8 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
           }}
         >
           <section
+            ref={uvModalDialogRef}
+            tabIndex={-1}
             className="modal-sheet uv-level-modal"
             role="dialog"
             aria-modal="true"

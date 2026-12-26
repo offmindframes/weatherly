@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { RefreshCw, RotateCcw, X } from 'lucide-react';
 import { createDefaultSettings } from '../store/settings';
 import {
@@ -10,11 +10,15 @@ import {
   ThemeMode,
   WindUnit,
 } from '../types/weather';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
 
 interface SettingsViewProps {
   settings: AppSettings;
   forecastLoading: boolean;
+  hasForecast: boolean;
   lastUpdatedAt: number | null;
+  forecastFromCache: boolean;
+  forecastError: string | null;
   onUpdate: (next: AppSettings) => void;
   onRefresh: () => void;
 }
@@ -148,40 +152,48 @@ const MINI_MAP_POSITIONS: Array<{ value: MiniMapPosition; label: string }> = [
   { value: 'auto', label: 'Авто' },
 ];
 
-function formatUpdatedTime(ts: number | null): string {
-  if (!ts) return 'Ещё не обновлялось';
+function formatClockTime(ts: number | null): string | null {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return null;
   try {
-    const formatted = new Intl.DateTimeFormat('ru-RU', {
+    return new Intl.DateTimeFormat('ru-RU', {
       hour: '2-digit',
       minute: '2-digit',
       hourCycle: 'h23',
     }).format(new Date(ts));
-    return `Обновлено в ${formatted}`;
   } catch {
-    return 'Данные загружены';
+    return null;
   }
+}
+
+function formatUpdatedTime(ts: number | null, fromCache: boolean): string {
+  const formatted = formatClockTime(ts);
+  if (fromCache) {
+    return formatted ? `Сохранённая копия от ${formatted}` : 'Показана сохранённая копия';
+  }
+  if (!ts || ts <= 0) return 'Ещё не обновлялось';
+  return formatted ? `Обновлено в ${formatted}` : 'Данные загружены';
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   settings,
   forecastLoading,
+  hasForecast,
   lastUpdatedAt,
+  forecastFromCache,
+  forecastError,
   onUpdate,
   onRefresh,
 }) => {
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const resetDialogRef = useRef<HTMLElement>(null);
+  const resetCancelRef = useRef<HTMLButtonElement>(null);
+  const resetTriggerRef = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
-    if (!resetConfirmOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setResetConfirmOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [resetConfirmOpen]);
+  useModalFocusTrap(resetConfirmOpen, resetDialogRef, {
+    initialFocusRef: resetCancelRef,
+    returnFocusRef: resetTriggerRef,
+    onEscape: () => setResetConfirmOpen(false),
+  });
 
   const toggle = (key: keyof ModuleToggles) => {
     onUpdate({
@@ -274,7 +286,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <button
           type="button"
           className="text-link settings-reset-btn"
-          onClick={() => setResetConfirmOpen(true)}
+          onClick={(e) => {
+            resetTriggerRef.current = e.currentTarget;
+            setResetConfirmOpen(true);
+          }}
         >
           <RotateCcw size={15} />
           <span>Сбросить</span>
@@ -324,7 +339,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="settings-refresh-row">
           <div className="settings-row-text">
             <span className="settings-row-label">Обновление прогноза</span>
-            <span className="settings-row-desc">{formatUpdatedTime(lastUpdatedAt)}</span>
+            <span className="settings-row-desc">
+              {formatUpdatedTime(lastUpdatedAt, forecastFromCache)}
+            </span>
           </div>
           <button
             type="button"
@@ -336,6 +353,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <span>{forecastLoading ? 'Обновляю…' : 'Обновить'}</span>
           </button>
         </div>
+
+        {forecastError ? (
+          <div className="info-banner is-error settings-refresh-feedback" role="alert">
+            <span>
+              {hasForecast
+                ? `Не удалось обновить прогноз. ${forecastError} Показаны ранее загруженные данные.`
+                : `Не удалось загрузить прогноз. ${forecastError}`}
+            </span>
+          </div>
+        ) : forecastFromCache && hasForecast ? (
+          <div className="info-banner settings-refresh-feedback" role="status" aria-live="polite">
+            <span>
+              Нет связи с сервером погоды. Показаны сохранённые данные
+              {formatClockTime(lastUpdatedAt) ? ` от ${formatClockTime(lastUpdatedAt)}` : ''}.
+            </span>
+          </div>
+        ) : null}
       </section>
 
       <section className="card section-card">
@@ -443,6 +477,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           }}
         >
           <section
+            ref={resetDialogRef}
+            tabIndex={-1}
             className="modal-sheet modal-confirm-sheet"
             role="dialog"
             aria-modal="true"
@@ -466,6 +502,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </p>
             <div className="modal-confirm-actions">
               <button
+                ref={resetCancelRef}
                 type="button"
                 className="modal-cancel-btn"
                 onClick={() => setResetConfirmOpen(false)}

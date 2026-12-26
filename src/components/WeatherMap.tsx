@@ -42,7 +42,9 @@ import {
   WindGridField,
 } from '../services/openMeteoMap';
 import { AppSettings, City, MapLayerId, ModuleToggles } from '../types/weather';
+import { formatRequestErrorRu } from '../utils/errors';
 import { formatPressure, formatTemp, formatWind, windDirectionLabel } from '../utils/format';
+import { triggerTapPulse } from '../utils/tapPulse';
 
 interface WeatherMapProps {
   activeCity: City;
@@ -256,6 +258,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
+  const zoomStackRef = useRef<HTMLDivElement>(null);
   const layerPickRef = useRef<HTMLDivElement>(null);
   const layerTriggerRef = useRef<HTMLButtonElement>(null);
   const desktopLayersRef = useRef<HTMLDivElement>(null);
@@ -465,7 +468,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
         })
         .catch((err) => {
           if (!alive) return;
-          setManifestError(err instanceof Error ? err.message : 'Ошибка загрузки карты');
+          setManifestError(formatRequestErrorRu(err, 'map'));
         });
     };
 
@@ -1344,29 +1347,34 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   const showLegend = !noLayersEnabled && (!layerUnsupported || hasRenderedFrame);
   const showTimeline = !noLayersEnabled && timelineSlots.length > 0 && currentValidTime != null;
 
-  // Measure mobile bottom dock height so zoom buttons & attribution always clear it cleanly
+  // Measure mobile bottom dock & zoom stack so controls never overlap
   useEffect(() => {
     const wrapper = wrapperRef.current;
     if (!wrapper) return;
     if (!isMobile) {
       wrapper.style.removeProperty('--map-dock-h');
+      wrapper.style.removeProperty('--map-zoom-h');
+      wrapper.style.removeProperty('--map-zoom-w');
       return;
     }
     const dock = dockRef.current;
-    if (!dock) {
-      wrapper.style.setProperty('--map-dock-h', '0px');
-      return;
-    }
-    const syncDockHeight = () => {
-      const h = Math.ceil(dock.getBoundingClientRect().height);
-      wrapper.style.setProperty('--map-dock-h', `${h}px`);
+    const zoomStack = zoomStackRef.current;
+    const syncControlMetrics = () => {
+      const dockH = dock ? Math.ceil(dock.getBoundingClientRect().height) : 0;
+      const zoomRect = zoomStack?.getBoundingClientRect();
+      const zoomH = zoomRect ? Math.ceil(zoomRect.height) : 0;
+      const zoomW = zoomRect ? Math.ceil(zoomRect.width) : 0;
+      wrapper.style.setProperty('--map-dock-h', `${dockH}px`);
+      wrapper.style.setProperty('--map-zoom-h', `${zoomH}px`);
+      wrapper.style.setProperty('--map-zoom-w', `${zoomW}px`);
     };
-    syncDockHeight();
+    syncControlMetrics();
     if (typeof ResizeObserver === 'undefined') return;
-    const ro = new ResizeObserver(syncDockHeight);
-    ro.observe(dock);
+    const ro = new ResizeObserver(syncControlMetrics);
+    if (dock) ro.observe(dock);
+    if (zoomStack) ro.observe(zoomStack);
     return () => ro.disconnect();
-  }, [isMobile, noLayersEnabled, showLegend, showTimeline]);
+  }, [isMobile, noLayersEnabled, showLegend, showTimeline, settings.toggles.mapZoomButtons]);
 
   const handleSelectLayer = useCallback(
     (nextLayerId: MapLayerId, fromMobileMenu = false, restoreFocus = false) => {
@@ -1396,18 +1404,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   }, [isMobile, layerId]);
 
   const pulseMapButton = useCallback((el: HTMLButtonElement, blurAfter: boolean) => {
-    el.classList.remove('is-tapped');
-    // Force reflow so rapid repeated taps restart the animation cleanly
-    void el.offsetWidth;
-    el.classList.add('is-tapped');
-    el.addEventListener(
-      'animationend',
-      () => {
-        el.classList.remove('is-tapped');
-      },
-      { once: true }
-    );
-    if (blurAfter) el.blur();
+    triggerTapPulse(el, blurAfter);
   }, []);
 
   const handleZoomIn = useCallback(() => {
@@ -1671,7 +1668,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
             )}
 
             {/* Zoom +/- (optional via mapZoomButtons) + single Locate / Recenter button */}
-            <div className="map-zoom-stack" role="group" aria-label="Управление картой">
+            <div ref={zoomStackRef} className="map-zoom-stack" role="group" aria-label="Управление картой">
               {settings.toggles.mapZoomButtons && (
                 <>
                   <button

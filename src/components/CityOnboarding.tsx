@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { LocateFixed, MapPin, Moon, Search, Sun, X } from 'lucide-react';
+import { LocateFixed, MapPin, Moon, RefreshCw, Search, Sun, X } from 'lucide-react';
 import { BrandMark } from './BrandMark';
 import { searchCities } from '../services/openMeteo';
 import { ONBOARDING_CITIES } from '../store/settings';
 import { City, ThemeMode } from '../types/weather';
+import { formatRequestErrorRu } from '../utils/errors';
 
 interface CityOnboardingProps {
   theme: ThemeMode;
@@ -17,14 +18,22 @@ export const CityOnboarding: React.FC<CityOnboardingProps> = ({
   onSelectCity,
 }) => {
   const [query, setQuery] = useState('');
-  const [searchResult, setSearchResult] = useState<{ query: string; items: City[] }>({
+  const [retrySeq, setRetrySeq] = useState(0);
+  const [searchResult, setSearchResult] = useState<{
+    query: string;
+    items: City[];
+    error: string | null;
+  }>({
     query: '',
     items: [],
+    error: null,
   });
   const [loading, setLoading] = useState(false);
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
   const geoReqIdRef = useRef(0);
+  const lastRetrySeqRef = useRef(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     return () => {
@@ -35,35 +44,44 @@ export const CityOnboarding: React.FC<CityOnboardingProps> = ({
   useEffect(() => {
     const trimmed = query.trim();
     if (trimmed.length < 2) {
-      setSearchResult({ query: '', items: [] });
+      setSearchResult({ query: '', items: [], error: null });
       setLoading(false);
       return;
     }
+    const isManualRetry = retrySeq !== lastRetrySeqRef.current;
+    lastRetrySeqRef.current = retrySeq;
+
     setLoading(true);
-    setSearchResult({ query: '', items: [] });
+    setSearchResult({ query: '', items: [], error: null });
 
     const ctrl = new AbortController();
+    const delayMs = isManualRetry ? 0 : 260;
     const timer = window.setTimeout(async () => {
       try {
         const list = await searchCities(trimmed, ctrl.signal);
         if (!ctrl.signal.aborted) {
-          setSearchResult({ query: trimmed, items: list });
+          setSearchResult({ query: trimmed, items: list, error: null });
         }
-      } catch {
-        if (!ctrl.signal.aborted) {
-          setSearchResult({ query: trimmed, items: [] });
+      } catch (err) {
+        if (ctrl.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+          return;
         }
+        setSearchResult({
+          query: trimmed,
+          items: [],
+          error: formatRequestErrorRu(err, 'search'),
+        });
       } finally {
         if (!ctrl.signal.aborted) {
           setLoading(false);
         }
       }
-    }, 260);
+    }, delayMs);
     return () => {
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [query]);
+  }, [query, retrySeq]);
 
   const handleGeolocate = () => {
     if (!navigator.geolocation) {
@@ -96,6 +114,7 @@ export const CityOnboarding: React.FC<CityOnboardingProps> = ({
   const trimmedQuery = query.trim();
   const isSearchPending = trimmedQuery.length >= 2 && (loading || searchResult.query !== trimmedQuery);
   const matchedResults = searchResult.query === trimmedQuery ? searchResult.items : [];
+  const searchError = searchResult.query === trimmedQuery ? searchResult.error : null;
 
   return (
     <div className="onboarding-shell">
@@ -123,6 +142,7 @@ export const CityOnboarding: React.FC<CityOnboardingProps> = ({
         <div className="onboarding-search-wrap">
           <Search size={17} className="city-search-icon" />
           <input
+            ref={searchInputRef}
             type="text"
             className="city-search-input onboarding-search-input"
             placeholder="Например: Москва, Казань, Сочи…"
@@ -136,8 +156,9 @@ export const CityOnboarding: React.FC<CityOnboardingProps> = ({
               className="city-search-clear"
               onClick={() => {
                 setQuery('');
-                setSearchResult({ query: '', items: [] });
+                setSearchResult({ query: '', items: [], error: null });
                 setLoading(false);
+                searchInputRef.current?.focus();
               }}
               aria-label="Очистить поиск"
             >
@@ -150,6 +171,21 @@ export const CityOnboarding: React.FC<CityOnboardingProps> = ({
           <div className="onboarding-results" role="listbox" aria-label="Результаты поиска">
             {isSearchPending ? (
               <div className="city-dropdown-empty">Ищу…</div>
+            ) : searchError ? (
+              <div className="search-error-state" role="alert">
+                <p className="search-error-text">{searchError}</p>
+                <button
+                  type="button"
+                  className="chip-btn search-retry-btn"
+                  onClick={() => {
+                    setRetrySeq((n) => n + 1);
+                    searchInputRef.current?.focus();
+                  }}
+                >
+                  <RefreshCw size={14} aria-hidden="true" />
+                  <span>Повторить</span>
+                </button>
+              </div>
             ) : matchedResults.length === 0 ? (
               <div className="city-dropdown-empty">Ничего не найдено</div>
             ) : (
