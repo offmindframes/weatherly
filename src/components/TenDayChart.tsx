@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { t } from '../i18n';
 import { AppSettings, UnifiedDay } from '../types/weather';
 import {
   convertTemp,
@@ -13,40 +14,37 @@ import { WeatherIcon } from './WeatherIcon';
 interface TenDayChartProps {
   days: UnifiedDay[];
   settings: AppSettings;
-  compact?: boolean;
+  selectedDate?: string | null;
   onSelectDay: (date: string) => void;
   onHoverDay: (day: UnifiedDay | null, rect: DOMRect | null) => void;
 }
 
-const MIN_PILL_GAP = 22;
-
 export const TenDayChart: React.FC<TenDayChartProps> = ({
   days,
   settings,
-  compact = false,
+  selectedDate = null,
   onSelectDay,
   onHoverDay,
 }) => {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const items = useMemo(() => days.slice(0, 10), [days]);
 
-  const width = 920;
-  const height = compact ? 104 : 118;
+  const width = 1000;
+  const plotHeight = 96;
   const padX = width / Math.max(1, items.length) / 2;
-  const padTop = 26;
-  const padBottom = 26;
+  const padTop = 20;
+  const padBottom = 20;
 
-  const { dayPoints, nightPoints, dayPath, nightPath, dayPillY, nightPillY } = useMemo(() => {
+  const { dayPoints, nightPoints, dayPath, nightPath } = useMemo(() => {
     if (items.length === 0) {
       return {
         dayPoints: [],
         nightPoints: [],
         dayPath: '',
         nightPath: '',
-        dayPillY: 20,
-        nightPillY: 80,
       };
     }
+
     const allTemps = items.flatMap((d) => [
       convertTemp(d.dayTemp, settings.tempUnit),
       convertTemp(d.nightTemp, settings.tempUnit),
@@ -54,12 +52,12 @@ export const TenDayChart: React.FC<TenDayChartProps> = ({
     const rawMin = Math.min(...allTemps);
     const rawMax = Math.max(...allTemps);
     const span = Math.max(4, rawMax - rawMin);
-    const min = rawMin - span * 0.12;
-    const max = rawMax + span * 0.12;
+    const min = rawMin - span * 0.1;
+    const max = rawMax + span * 0.1;
 
     const xStep = items.length > 1 ? (width - padX * 2) / (items.length - 1) : 0;
     const yFor = (t: number) =>
-      padTop + (1 - (t - min) / Math.max(1e-6, max - min)) * (height - padTop - padBottom);
+      padTop + (1 - (t - min) / Math.max(1e-6, max - min)) * (plotHeight - padTop - padBottom);
 
     const dp = items.map((d, i) => ({
       x: padX + i * xStep,
@@ -70,52 +68,34 @@ export const TenDayChart: React.FC<TenDayChartProps> = ({
       y: yFor(convertTemp(d.nightTemp, settings.tempUnit)),
     }));
 
-    // Separate "День" and "Ночь" gutter pills by at least MIN_PILL_GAP so they never collide (M14)
-    const minPillY = 12;
-    const maxPillY = height - 12;
-    const rawDayY = Math.max(minPillY, Math.min(maxPillY, dp[0]?.y ?? 20));
-    const rawNightY = Math.max(minPillY, Math.min(maxPillY, np[0]?.y ?? 80));
-    let resolvedDayY = rawDayY;
-    let resolvedNightY = rawNightY;
-    if (Math.abs(resolvedNightY - resolvedDayY) < MIN_PILL_GAP) {
-      const mid = (resolvedDayY + resolvedNightY) / 2;
-      const dayAbove = rawDayY <= rawNightY;
-      const topY = Math.max(minPillY, Math.min(maxPillY - MIN_PILL_GAP, mid - MIN_PILL_GAP / 2));
-      const botY = topY + MIN_PILL_GAP;
-      resolvedDayY = dayAbove ? topY : botY;
-      resolvedNightY = dayAbove ? botY : topY;
-    }
-
     return {
       dayPoints: dp,
       nightPoints: np,
       dayPath: buildMonotoneSplinePath(dp),
       nightPath: buildMonotoneSplinePath(np),
-      dayPillY: resolvedDayY,
-      nightPillY: resolvedNightY,
     };
-  }, [items, settings.tempUnit, height, padX]);
+  }, [items, settings.tempUnit, padX]);
 
   if (items.length === 0) return null;
 
   return (
-    <div className={compact ? 'ten-day-chart-scroll is-compact' : 'ten-day-chart-scroll'}>
+    <div className="ten-day-chart-scroll">
       <div className="ten-day-chart-inner">
-        {/* Column headers & alternating backdrop */}
         <div
           className="ten-day-grid"
           style={{ gridTemplateColumns: `repeat(${items.length}, minmax(0, 1fr))` }}
         >
           {items.map((day, idx) => {
             const isHovered = hoveredIdx === idx;
+            const isSelected = selectedDate ? selectedDate === day.date : day.isToday;
             return (
               <button
                 key={day.date}
                 type="button"
+                aria-pressed={isSelected}
                 className={[
                   'ten-day-col',
-                  idx % 2 === 1 ? 'is-alt' : '',
-                  day.isToday ? 'is-today' : '',
+                  isSelected ? 'is-selected' : '',
                   isHovered ? 'is-hovered' : '',
                 ]
                   .filter(Boolean)
@@ -140,19 +120,19 @@ export const TenDayChart: React.FC<TenDayChartProps> = ({
               >
                 <div className="ten-day-col-top">
                   <span className={`ten-day-wd ${day.isWeekend ? 'is-weekend' : ''}`}>
-                    {day.isToday ? 'Сегодня' : formatWeekdayShort(day.date)}
+                    {day.isToday ? t.common.today : formatWeekdayShort(day.date)}
                   </span>
                   <span className="ten-day-date">{formatDayMonthShort(day.date)}</span>
-                  <WeatherIcon code={day.weatherCode} isDay size={compact ? 26 : 30} />
+                  <WeatherIcon code={day.weatherCode} isDay size={32} />
                 </div>
 
-                <div className="ten-day-spacer" style={{ height: `${height}px` }} />
+                <div className="ten-day-spacer" style={{ height: `${plotHeight + 34}px` }} />
 
                 {settings.toggles.showPrecipitation && (
                   <div className="ten-day-precip">
                     {day.precipitationSum != null && day.precipitationSum >= 0.1
                       ? formatPrecip(day.precipitationSum)
-                      : day.precipitationProbability != null && day.precipitationProbability >= 20
+                      : day.precipitationProbability != null && Number.isFinite(day.precipitationProbability)
                         ? `${Math.round(day.precipitationProbability)}%`
                         : '—'}
                   </div>
@@ -165,38 +145,41 @@ export const TenDayChart: React.FC<TenDayChartProps> = ({
         {/* Monotone spline overlay */}
         <svg
           className="ten-day-svg"
-          viewBox={`0 0 ${width} ${height}`}
+          viewBox={`0 0 ${width} ${plotHeight}`}
           preserveAspectRatio="none"
-          style={{ top: compact ? '66px' : '72px', height: `${height}px` }}
+          style={{ height: `${plotHeight}px` }}
           aria-hidden="true"
         >
-          <path d={nightPath} fill="none" stroke="var(--curve-night)" strokeWidth="2.4" />
-          <path d={dayPath} fill="none" stroke="var(--curve-day)" strokeWidth="2.8" />
+          {nightPath && (
+            <path
+              d={nightPath}
+              fill="none"
+              stroke="var(--curve-night)"
+              strokeWidth="2.5"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+          {dayPath && (
+            <path
+              d={dayPath}
+              fill="none"
+              stroke="var(--curve-day)"
+              strokeWidth="2.6"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
         </svg>
 
         {/* Crisp non-stretched dots + labels positioned via percentages */}
         <div
           className="ten-day-labels-overlay"
-          style={{ top: compact ? '66px' : '72px', height: `${height}px` }}
+          style={{ height: `${plotHeight}px` }}
           aria-hidden="true"
         >
-          <span
-            className="curve-pill curve-pill-day"
-            style={{ top: `${dayPillY}px` }}
-          >
-            День
-          </span>
-          <span
-            className="curve-pill curve-pill-night"
-            style={{ top: `${nightPillY}px` }}
-          >
-            Ночь
-          </span>
-
           {items.map((day, idx) => {
             const xPct = (dayPoints[idx].x / width) * 100;
-            const dayYPct = (dayPoints[idx].y / height) * 100;
-            const nightYPct = (nightPoints[idx].y / height) * 100;
+            const dayYPct = (dayPoints[idx].y / plotHeight) * 100;
+            const nightYPct = (nightPoints[idx].y / plotHeight) * 100;
             return (
               <React.Fragment key={day.date}>
                 <span

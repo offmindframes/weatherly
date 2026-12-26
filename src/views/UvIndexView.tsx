@@ -1,33 +1,51 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Glasses, Home, Shirt, SunMedium, Umbrella } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Glasses, Home, Shirt, SunMedium, Umbrella, X } from 'lucide-react';
 import { UvCharacter } from '../components/UvCharacter';
-import { ForecastData } from '../types/weather';
-import { formatHourFromIso, formatRelativeDayLabel } from '../utils/format';
-import { getUvLevel, roundUvIndex, UV_LEVELS, UvProtectionKey } from '../utils/uv';
+import { fmt, t } from '../i18n';
+import { ForecastData, HourlyPoint } from '../types/weather';
+import { formatDayMonthShort, formatHourFromIso, formatRelativeDayLabel } from '../utils/format';
+import { useModalFocusTrap } from '../utils/useModalFocusTrap';
+import {
+  getUvLevel,
+  getUvLevels,
+  roundUvIndex,
+  UvLevelKey,
+  UvProtectionKey,
+} from '../utils/uv';
 
 interface UvIndexViewProps {
   forecast: ForecastData;
 }
 
+interface DisplayedUvBar {
+  point: HourlyPoint;
+  hour: number;
+  rounded: number | null;
+  detachedBefore?: boolean;
+  detachedAfter?: boolean;
+}
+
 function ProtectionIcon({ id }: { id: UvProtectionKey['id'] }) {
   switch (id) {
     case 'spf':
-      return <SunMedium size={18} />;
+      return <SunMedium size={16} aria-hidden="true" />;
     case 'hat':
-      return <Umbrella size={18} />;
+      return <Umbrella size={16} aria-hidden="true" />;
     case 'glasses':
-      return <Glasses size={18} />;
+      return <Glasses size={16} aria-hidden="true" />;
     case 'clothes':
-      return <Shirt size={18} />;
+      return <Shirt size={16} aria-hidden="true" />;
     case 'shade':
-      return <Home size={18} />;
+      return <Home size={16} aria-hidden="true" />;
   }
 }
 
 export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
   const todayIso = forecast.current.time.slice(0, 10);
+  const parsedCurrentHour = Number(forecast.current.time.slice(11, 13));
+  const currentCityHour = Number.isFinite(parsedCurrentHour) ? parsedCurrentHour : null;
 
-  // Include yesterday + upcoming days; never fall back to start of history when today is absent (H17)
+  // Include yesterday + upcoming days (up to 8 days total); never fall back to start of history when today is absent
   const availableDays = useMemo(() => {
     if (forecast.daily.length === 0) return [];
     const todayIdx = forecast.daily.findIndex((d) => d.date === todayIso);
@@ -44,82 +62,198 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
   }, [forecast.daily, todayIso]);
 
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
+  const [modalLevelKey, setModalLevelKey] = useState<UvLevelKey | null>(null);
+  const prevTodayIsoRef = useRef<string>(todayIso);
+  const uvModalDialogRef = useRef<HTMLElement>(null);
+  const uvModalTriggerRef = useRef<HTMLElement | null>(null);
 
+  // Sync selected date on midnight rollover, timezone change, or when selected date leaves range
   useEffect(() => {
     if (availableDays.length === 0) return;
-    if (!availableDays.some((d) => d.date === selectedDate)) {
+    const todayChanged = prevTodayIsoRef.current !== todayIso;
+    prevTodayIsoRef.current = todayIso;
+
+    if (todayChanged || !availableDays.some((d) => d.date === selectedDate)) {
       const preferred = availableDays.find((d) => d.date === todayIso) ?? availableDays[0];
       if (preferred) setSelectedDate(preferred.date);
     }
   }, [availableDays, selectedDate, todayIso]);
+
+  useModalFocusTrap(modalLevelKey !== null, uvModalDialogRef, {
+    returnFocusRef: uvModalTriggerRef,
+    onEscape: () => setModalLevelKey(null),
+  });
 
   const activeDay =
     availableDays.find((d) => d.date === selectedDate) ??
     availableDays.find((d) => d.date === todayIso) ??
     availableDays[0];
 
-  const hourlyBars = useMemo(() => {
+  const isToday = activeDay?.date === todayIso;
+
+  const dayHours = useMemo(() => {
     if (!activeDay) return [];
-    const dayHours = forecast.hourly.filter((h) => h.time.slice(0, 10) === activeDay.date);
-    // Prefer 08:00..20:00 window (covers summer peaks and winter daylight in Russia cleanly)
-    return dayHours.filter((h) => {
-      const hour = Number(h.time.slice(11, 13));
-      return hour >= 8 && hour <= 20;
-    });
+    return forecast.hourly
+      .filter((h) => h.time.slice(0, 10) === activeDay.date)
+      .sort((a, b) => a.time.localeCompare(b.time));
   }, [activeDay, forecast.hourly]);
 
-  const knownHourlyBars = useMemo(
-    () => hourlyBars.filter((h) => h.uvIndex != null && Number.isFinite(h.uvIndex)),
-    [hourlyBars]
-  );
-  const hasHourlyUv = knownHourlyBars.length > 0;
+  // Build compact hourly bar window (13–15 bars max, zero horizontal scroll)
+  // Always covers 08..20, extends for non-zero UV hours or adjacent current hour,
+  // and pins deep-night current hour (00..05 or 23) cleanly without bloating the chart.
+  const displayedBars = useMemo<DisplayedUvBar[]>(() => {
+    if (dayHours.length === 0) return [];
+    const byHour = new Map<number, HourlyPoint>();
+    for (const h of dayHours) {
+      const hr = Number(h.time.slice(11, 13));
+      if (Number.isFinite(hr)) byHour.set(hr, h);
+    }
 
+    let startHour = 8;
+    let endHour = 20;
+
+    // Expand slightly if non-zero rounded UV occurs just outside 08..20 (e.g. bright summer morning/evening)
+    for (const [hr, pt] of byHour.entries()) {
+      if (pt.uvIndex != null && Number.isFinite(pt.uvIndex) && roundUvIndex(pt.uvIndex) >= 1) {
+        if (hr < startHour && hr >= 6) startHour = hr;
+        if (hr > endHour && hr <= 22) endHour = hr;
+      }
+    }
+
+    let prependHour: number | null = null;
+    let appendHour: number | null = null;
+
+    if (isToday && currentCityHour != null && byHour.has(currentCityHour)) {
+      if (currentCityHour >= 6 && currentCityHour < startHour) {
+        startHour = currentCityHour;
+      } else if (currentCityHour > endHour && currentCityHour <= 22) {
+        endHour = currentCityHour;
+      } else if (currentCityHour < 6) {
+        prependHour = currentCityHour;
+      } else if (currentCityHour > 22) {
+        appendHour = currentCityHour;
+      }
+    }
+
+    const toBar = (
+      hr: number,
+      extra?: { detachedBefore?: boolean; detachedAfter?: boolean }
+    ): DisplayedUvBar | null => {
+      const pt = byHour.get(hr);
+      if (!pt) return null;
+      const hasVal = pt.uvIndex != null && Number.isFinite(pt.uvIndex);
+      return {
+        point: pt,
+        hour: hr,
+        rounded: hasVal ? roundUvIndex(pt.uvIndex!) : null,
+        ...extra,
+      };
+    };
+
+    const result: DisplayedUvBar[] = [];
+    if (prependHour != null) {
+      const bar = toBar(prependHour, { detachedAfter: true });
+      if (bar) result.push(bar);
+    }
+    for (let hr = startHour; hr <= endHour; hr++) {
+      const bar = toBar(hr);
+      if (bar) result.push(bar);
+    }
+    if (appendHour != null) {
+      const bar = toBar(appendHour, { detachedBefore: true });
+      if (bar) result.push(bar);
+    }
+    return result;
+  }, [dayHours, isToday, currentCityHour]);
+
+  const knownDayHours = useMemo(
+    () => dayHours.filter((h) => h.uvIndex != null && Number.isFinite(h.uvIndex)),
+    [dayHours]
+  );
+  const hasHourlyUv = knownDayHours.length > 0;
+
+  // Peak hour across the day's hours (only when rounded UV >= 1; preserves 0 days cleanly)
   const peakHour = useMemo(() => {
-    if (knownHourlyBars.length === 0) return null;
-    let best = knownHourlyBars[0];
-    for (const h of knownHourlyBars) {
+    if (knownDayHours.length === 0) return null;
+    let best = knownDayHours[0];
+    for (const h of knownDayHours) {
       if ((h.uvIndex ?? -1) > (best.uvIndex ?? -1)) best = h;
     }
-    return (best.uvIndex ?? 0) > 0 ? best : null;
-  }, [knownHourlyBars]);
+    return best.uvIndex != null && roundUvIndex(best.uvIndex) >= 1 ? best : null;
+  }, [knownDayHours]);
 
   const hasDailyUv = activeDay?.uvIndexMax != null && Number.isFinite(activeDay.uvIndexMax);
-  const peakUv = hasDailyUv ? Math.max(0, activeDay.uvIndexMax!) : null;
-  const level = peakUv != null ? getUvLevel(peakUv) : null;
+  const peakUvRounded = hasDailyUv ? roundUvIndex(activeDay.uvIndexMax!) : null;
 
-  // First hour where UV actually reaches the day's peak risk tier (never marks a 0-UV hour: M13)
-  const calloutHour = useMemo(() => {
-    if (peakUv == null || !level || !hasHourlyUv || peakUv < 1) return null;
-    const match = knownHourlyBars.find((h) => {
-      const val = h.uvIndex!;
-      if (level.key === 'low') return val >= 1;
-      return getUvLevel(val).key === level.key;
-    });
-    return match ?? (peakHour && (peakHour.uvIndex ?? 0) >= 1 ? peakHour : null);
-  }, [peakUv, level, hasHourlyUv, knownHourlyBars, peakHour]);
+  const currentUvRounded =
+    forecast.current.uvIndex != null && Number.isFinite(forecast.current.uvIndex)
+      ? roundUvIndex(forecast.current.uvIndex)
+      : null;
+
+  // On "Сегодня", show the live current UV index in the hero card; on other days, show the daily max
+  const showingCurrentHero = isToday && currentUvRounded != null;
+  const heroUvRounded = showingCurrentHero ? currentUvRounded : peakUvRounded;
+  const heroLevel = heroUvRounded != null ? getUvLevel(heroUvRounded) : null;
+  const peakLevel = peakUvRounded != null ? getUvLevel(peakUvRounded) : null;
+
+  // First hour where rounded UV reaches the day's risk tier (for moderate+ guidance)
+  const tierStartHour = useMemo(() => {
+    if (peakUvRounded == null || !peakLevel || !hasHourlyUv || peakUvRounded < 3) return null;
+    const match = knownDayHours.find((h) => getUvLevel(h.uvIndex!).key === peakLevel.key);
+    return match ?? null;
+  }, [peakUvRounded, peakLevel, hasHourlyUv, knownDayHours]);
 
   if (!activeDay) {
     return (
       <div className="view-stack">
         <div className="card state-card">
-          <h2>Нет данных об УФ-индексе</h2>
-          <p className="muted">Суточный прогноз УФ-индекса для этого города временно недоступен.</p>
+          <h2>{t.uv.noDataTitle}</h2>
+          <p className="muted">{t.uv.noDataDesc}</p>
         </div>
       </div>
     );
   }
 
-  const isLowSeason = peakUv != null && peakUv <= 1;
-  const maxBarScale =
-    peakUv == null ? 8 : isLowSeason ? Math.max(1, peakUv) : Math.max(8, Math.ceil(peakUv) + 1);
+  // Distinct linear bar scale: 0 -> 6px, 1 -> 17px, 2 -> 28px, 3 -> 39px ... up to ~116px
+  const maxDisplayedRounded = displayedBars.reduce(
+    (acc, b) => (b.rounded != null && b.rounded > acc ? b.rounded : acc),
+    0
+  );
+  const pxPerUnit =
+    maxDisplayedRounded <= 10 ? 11 : Math.max(7, Math.floor(110 / maxDisplayedRounded));
+  const maxBarPx = maxDisplayedRounded === 0 ? 12 : 6 + maxDisplayedRounded * pxPerUnit;
+
+  const uvLevels = getUvLevels();
+  const modalLevel = modalLevelKey
+    ? (uvLevels.find((l) => l.key === modalLevelKey) ?? null)
+    : null;
+
+  const hasCurrentBar =
+    isToday && currentCityHour != null && displayedBars.some((b) => b.hour === currentCityHour);
 
   return (
     <div className="view-stack">
-      {/* Day selector pills */}
-      <div className="uv-day-pills" role="tablist" aria-label="Выбор дня для УФ-индекса">
+      <div className="page-head-row">
+        <h1>{t.uv.title}</h1>
+      </div>
+
+      {/* Day selector grid (zero horizontal scroll on desktop & mobile) */}
+      <div
+        className="uv-day-pills"
+        role="tablist"
+        aria-label={t.uv.daySelectorAria}
+        style={{ '--uv-day-count': availableDays.length } as React.CSSProperties}
+      >
         {availableDays.map((d) => {
+          const isDayToday = d.date === todayIso;
           const dHasUv = d.uvIndexMax != null && Number.isFinite(d.uvIndexMax);
-          const dLevel = dHasUv ? getUvLevel(d.uvIndexMax!) : null;
+          const dRounded =
+            isDayToday && currentUvRounded != null
+              ? currentUvRounded
+              : dHasUv
+                ? roundUvIndex(d.uvIndexMax!)
+                : null;
+          const dLevel = dRounded != null ? getUvLevel(dRounded) : null;
           const isActive = d.date === activeDay.date;
           return (
             <button
@@ -130,49 +264,62 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
               className={`uv-day-pill ${isActive ? 'is-active' : ''}`}
               onClick={() => setSelectedDate(d.date)}
             >
+              <span className="uv-pill-label">{formatRelativeDayLabel(d.date, todayIso)}</span>
               <span
-                className="dot"
-                style={{ background: dLevel ? dLevel.color : 'var(--text-muted)' }}
-              />
-              <span>{formatRelativeDayLabel(d.date, todayIso)}</span>
-              <span className="uv-pill-val">
-                {dHasUv ? roundUvIndex(d.uvIndexMax!) : '—'}
+                className="uv-pill-val tabular"
+                style={dLevel ? { background: dLevel.tone, color: '#262142' } : undefined}
+              >
+                {dRounded != null ? dRounded : '—'}
               </span>
             </button>
           );
         })}
       </div>
 
-      {/* Hero gradient card with procedural SVG character (or explicit missing-data state: H14) */}
-      {level && peakUv != null ? (
+      {/* Hero card in Neva style with wavy bottom cutout + existing UvCharacter */}
+      {heroLevel && heroUvRounded != null ? (
         <section
-          className="card uv-hero-card"
-          style={{
-            background: `linear-gradient(135deg, ${level.gradientStart} 0%, ${level.gradientEnd} 100%)`,
-            borderColor: `${level.color}44`,
-          }}
+          className="uv-hero-card"
+          style={{ '--uv-tone': heroLevel.tone } as React.CSSProperties}
         >
           <div className="uv-hero-content">
             <div className="uv-hero-kicker">
-              Максимальный УФ-индекс · {formatRelativeDayLabel(activeDay.date, todayIso)}
+              {showingCurrentHero
+                ? fmt(t.uv.kickerCurrent, { time: formatHourFromIso(forecast.current.time) })
+                : fmt(t.uv.kickerDailyMax, {
+                    day: isToday ? t.common.today : formatDayMonthShort(activeDay.date),
+                  })}
             </div>
             <div className="uv-hero-title-row">
-              <span className="uv-hero-number" style={{ color: level.color }}>
-                {roundUvIndex(peakUv)}
-              </span>
-              <div>
-                <div className="uv-hero-level">{level.label}</div>
-                {peakHour && (
-                  <div className="uv-hero-peak-time">
-                    Пик около {formatHourFromIso(peakHour.time)}
-                  </div>
+              <strong className="uv-hero-number tabular">{heroUvRounded}</strong>
+              <div className="uv-hero-title-meta">
+                <i className="uv-hero-level">{heroLevel.label}</i>
+                {showingCurrentHero ? (
+                  peakUvRounded != null && peakHour ? (
+                    <div className="uv-hero-peak-time">
+                      {fmt(t.uv.dailyMaxWithPeak, {
+                        uv: peakUvRounded,
+                        time: formatHourFromIso(peakHour.time),
+                      })}
+                    </div>
+                  ) : peakUvRounded != null && peakUvRounded > heroUvRounded ? (
+                    <div className="uv-hero-peak-time">
+                      {fmt(t.uv.dailyMaxOnly, { uv: peakUvRounded })}
+                    </div>
+                  ) : null
+                ) : (
+                  peakHour && (
+                    <div className="uv-hero-peak-time">
+                      {fmt(t.uv.peakAround, { time: formatHourFromIso(peakHour.time) })}
+                    </div>
+                  )
                 )}
               </div>
             </div>
-            <p className="uv-hero-advice">{level.advice}</p>
+            <p className="uv-hero-advice">{heroLevel.advice}</p>
 
             <div className="uv-protections">
-              {level.protections.map((p) => (
+              {heroLevel.protections.map((p) => (
                 <div key={p.id} className="uv-protection-chip">
                   <ProtectionIcon id={p.id} />
                   <span>{p.label}</span>
@@ -182,113 +329,238 @@ export const UvIndexView: React.FC<UvIndexViewProps> = ({ forecast }) => {
           </div>
 
           <div className="uv-hero-character">
-            <UvCharacter level={level.key} size={142} />
+            <UvCharacter level={heroLevel.key} size={146} />
           </div>
+
+          <svg
+            className="hero-wave uv-hero-wave"
+            viewBox="0 0 1000 50"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <path d="M0 18Q155 59 342 27T665 25T1000 0V50H0Z" />
+          </svg>
         </section>
       ) : (
         <section className="card section-card">
           <div className="section-header">
             <div>
-              <h2>УФ-индекс · {formatRelativeDayLabel(activeDay.date, todayIso)}</h2>
-              <p className="section-sub">Данные об УФ-индексе для выбранного дня отсутствуют.</p>
+              <h2>{fmt(t.uv.dayNoDataTitle, { day: formatRelativeDayLabel(activeDay.date, todayIso) })}</h2>
+              <p className="section-sub">{t.uv.dayNoDataDesc}</p>
             </div>
           </div>
         </section>
       )}
 
-      {/* Hourly bar chart with jump callout */}
-      <section className="card section-card">
-        <div className="section-header">
+      {/* Hourly bar chart (zero horizontal scroll, integer labels above bars, distinct heights) */}
+      <section className="card section-card uv-bars-card">
+        <div className="section-header uv-bars-header">
           <div>
-            <h2>Почасовой УФ-индекс</h2>
+            <h2>{t.uv.hourlyTitle}</h2>
             <p className="section-sub">
               {!hasHourlyUv
-                ? 'Почасовые данные УФ-индекса недоступны'
-                : calloutHour && level && peakUv != null && peakUv >= 1
-                  ? `Уровень «${level.label}» начинается около ${formatHourFromIso(calloutHour.time)}`
-                  : 'Ультрафиолет минимальный в течение всего дня'}
+                ? t.uv.hourlyUnavailable
+                : peakHour && peakUvRounded != null && peakUvRounded >= 1
+                  ? tierStartHour && tierStartHour.time !== peakHour.time && peakLevel
+                    ? fmt(t.uv.hourlyPeakWithTier, {
+                        peakTime: formatHourFromIso(peakHour.time),
+                        level: peakLevel.label,
+                        tierTime: formatHourFromIso(tierStartHour.time),
+                      })
+                    : fmt(t.uv.peakAround, { time: formatHourFromIso(peakHour.time) })
+                  : t.uv.hourlyLowAllDay}
             </p>
           </div>
+          {(hasCurrentBar || peakHour) && (
+            <div className="uv-bars-legend" aria-hidden="true">
+              {hasCurrentBar && (
+                <span className="uv-legend-item">
+                  <span className="uv-legend-swatch is-now" />
+                  {t.uv.legendNow}
+                </span>
+              )}
+              {peakHour && (
+                <span className="uv-legend-item">
+                  <span className="uv-legend-swatch is-peak" />
+                  {t.uv.legendPeak}
+                </span>
+              )}
+            </div>
+          )}
         </div>
 
-        <div
-          className={[
-            'uv-bars-grid',
-            isLowSeason ? 'is-low-season' : '',
-            calloutHour ? 'has-callout' : 'no-callout',
-          ]
-            .filter(Boolean)
-            .join(' ')}
-        >
-          {hourlyBars.map((h) => {
-            const hasVal = h.uvIndex != null && Number.isFinite(h.uvIndex);
-            const val = hasVal ? Math.max(0, h.uvIndex!) : null;
-            const barLevel = val != null ? getUvLevel(val) : null;
-            const isZero = val != null && val <= 0.1;
-            const pct =
-              val == null || isZero ? 0 : Math.max(36, Math.min(100, (val / maxBarScale) * 100));
-            const isCallout = calloutHour?.time === h.time;
-            return (
-              <div key={h.time} className={`uv-bar-col ${isCallout ? 'is-callout' : ''}`}>
-                {isCallout && barLevel && (
-                  <div
-                    className="uv-callout-badge"
-                    style={{ borderColor: barLevel.color, color: barLevel.color }}
-                  >
-                    {formatHourFromIso(h.time)}
-                  </div>
-                )}
-                <div className="uv-bar-track">
-                  <div
-                    className={`uv-bar-fill ${val == null ? 'is-zero is-missing' : isZero ? 'is-zero' : ''}`}
-                    style={{
-                      height: val == null || isZero ? '24px' : `${pct}%`,
-                      background:
-                        val == null || isZero || !barLevel
-                          ? 'var(--surface-hover)'
-                          : `linear-gradient(180deg, ${barLevel.barColor} 0%, ${barLevel.gradientStart} 100%)`,
-                    }}
-                  >
-                    <span className="uv-bar-num">
-                      {val == null
-                        ? '—'
-                        : val < 1 && val > 0
-                          ? val.toFixed(1)
-                          : String(roundUvIndex(val))}
+        {displayedBars.length > 0 ? (
+          <div
+            className="uv-bars-grid"
+            style={
+              {
+                '--uv-bar-count': displayedBars.length,
+                '--uv-track-h': `${Math.max(44, maxBarPx + 24)}px`,
+              } as React.CSSProperties
+            }
+          >
+            {displayedBars.map(({ point, hour, rounded, detachedBefore, detachedAfter }) => {
+              const isNow = isToday && currentCityHour != null && hour === currentCityHour;
+              const isPast = isToday && currentCityHour != null && hour < currentCityHour;
+              const isPeak = peakHour != null && point.time === peakHour.time && rounded != null && rounded >= 1;
+              const isZero = rounded === 0;
+              const isMissing = rounded == null;
+              const barLevel = rounded != null ? getUvLevel(rounded) : null;
+              const barHeightPx =
+                isMissing || isZero ? 6 : 6 + rounded * pxPerUnit;
+              const hh = String(hour).padStart(2, '0');
+
+              const statusParts: string[] = [`${hh}:00`];
+              if (isNow) statusParts.push(t.uv.barStatusNow);
+              if (isPeak) statusParts.push(t.uv.barStatusPeak);
+              statusParts.push(
+                rounded != null ? fmt(t.uv.barStatusUv, { uv: rounded }) : t.uv.barStatusNoData
+              );
+
+              return (
+                <div
+                  key={point.time}
+                  className={[
+                    'uv-bar-col',
+                    isNow ? 'is-now' : '',
+                    isPast ? 'is-past' : '',
+                    isPeak ? 'is-peak' : '',
+                    detachedBefore ? 'is-detached-before' : '',
+                    detachedAfter ? 'is-detached-after' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                  aria-current={isNow ? 'time' : undefined}
+                  title={statusParts.join(' · ')}
+                >
+                  <div className="uv-bar-stage">
+                    <span className={`uv-bar-num tabular ${isPeak ? 'is-peak' : ''}`}>
+                      {isMissing ? '—' : rounded}
                     </span>
+                    <span
+                      className={`uv-bar-fill ${isZero ? 'is-zero' : ''} ${isMissing ? 'is-missing' : ''}`}
+                      style={{
+                        height: `${barHeightPx}px`,
+                        background:
+                          isMissing || isZero || !barLevel ? undefined : barLevel.tone,
+                      }}
+                    />
                   </div>
+                  <span className="uv-bar-hour tabular">
+                    <span className="uv-hour-hh">{hh}</span>
+                    <span className="uv-hour-mm">:00</span>
+                  </span>
                 </div>
-                <span className="uv-bar-hour">{h.time.slice(11, 13)}</span>
-              </div>
+              );
+            })}
+          </div>
+        ) : (
+          <p className="muted">{t.uv.hourlyNoData}</p>
+        )}
+      </section>
+
+      {/* Interactive Reference Scale (tap any level to inspect character & guidance) */}
+      <section className="section-block">
+        <div className="section-header">
+          <h2>{t.uv.scaleTitle}</h2>
+        </div>
+        <div className="uv-scale-grid">
+          {uvLevels.map((lvl) => {
+            const isCurrent = heroLevel?.key === lvl.key;
+            return (
+              <button
+                key={lvl.key}
+                type="button"
+                className={`card uv-scale-card ${isCurrent ? 'is-current' : ''}`}
+                style={{ '--uv-tone': lvl.tone } as React.CSSProperties}
+                onClick={(e) => {
+                  uvModalTriggerRef.current = e.currentTarget;
+                  setModalLevelKey(lvl.key);
+                }}
+              >
+                <div className="uv-scale-top">
+                  <span className="uv-scale-range tabular">{lvl.range}</span>
+                  <UvCharacter level={lvl.key} size={56} />
+                </div>
+                <strong className="uv-scale-title">{lvl.label}</strong>
+                <span className="uv-scale-desc">{lvl.advice}</span>
+              </button>
             );
           })}
         </div>
       </section>
 
-      {/* Reference scale */}
-      <section className="card section-card">
-        <div className="section-header">
-          <h2>Какой бывает УФ-индекс</h2>
-        </div>
-        <div className="uv-scale-grid">
-          {UV_LEVELS.map((lvl) => (
-            <div
-              key={lvl.key}
-              className={`uv-scale-card ${level && lvl.key === level.key ? 'is-current' : ''}`}
-              style={{ borderColor: level && lvl.key === level.key ? lvl.color : undefined }}
-            >
-              <div className="uv-scale-top">
-                <span className="uv-scale-range" style={{ background: `${lvl.color}26`, color: lvl.color }}>
-                  {lvl.range}
-                </span>
-                <UvCharacter level={lvl.key} size={46} />
-              </div>
-              <div className="uv-scale-title">{lvl.label}</div>
-              <div className="uv-scale-desc">{lvl.advice}</div>
+      {/* Character & Level Detail Modal */}
+      {modalLevel && (
+        <div
+          className="modal-shade"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setModalLevelKey(null);
+          }}
+        >
+          <section
+            ref={uvModalDialogRef}
+            tabIndex={-1}
+            className="modal-sheet uv-level-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="uv-modal-title"
+          >
+            <div className="modal-header">
+              <h2 id="uv-modal-title">{t.uv.scaleTitle}</h2>
+              <button
+                type="button"
+                className="modal-close-btn"
+                onClick={() => setModalLevelKey(null)}
+                aria-label={t.common.close}
+                title={t.common.close}
+              >
+                <X size={19} />
+              </button>
             </div>
-          ))}
+
+            <div
+              className="uv-modal-hero"
+              style={{ '--uv-tone': modalLevel.tone } as React.CSSProperties}
+            >
+              <div className="uv-modal-character">
+                <UvCharacter level={modalLevel.key} size={156} />
+              </div>
+              <h3 className="uv-modal-level-title">
+                {modalLevel.range} · {modalLevel.label}
+              </h3>
+              <p className="uv-modal-advice">{modalLevel.advice}</p>
+              <div className="uv-protections uv-modal-protections">
+                {modalLevel.protections.map((p) => (
+                  <div key={p.id} className="uv-protection-chip">
+                    <ProtectionIcon id={p.id} />
+                    <span>{p.label}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="uv-modal-pick" role="tablist" aria-label={t.uv.modalLevelsAria}>
+              {uvLevels.map((lvl) => {
+                const active = lvl.key === modalLevel.key;
+                return (
+                  <button
+                    key={lvl.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    className={`uv-modal-pick-btn ${active ? 'is-active' : ''}`}
+                    onClick={() => setModalLevelKey(lvl.key)}
+                  >
+                    <UvCharacter level={lvl.key} size={42} />
+                    <span className="tabular">{lvl.range}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
         </div>
-      </section>
+      )}
     </div>
   );
 };

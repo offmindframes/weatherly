@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Maximize2 } from 'lucide-react';
+import { ChevronRight, Map as MapIcon } from 'lucide-react';
 import * as maplibregl from 'maplibre-gl';
+import { fmt, t } from '../i18n';
 import { ensureOmProtocol, getBaseStyleUrl, syncOmBoundsFromMap } from '../services/mapProtocol';
 import {
+  applyLocalizedLabels,
   buildOmLayerUrl,
   customizeBasemapStyle,
   fetchSpatialManifests,
@@ -10,11 +12,12 @@ import {
   findFirstLabelLayerId,
   resolveManifestForLayer,
 } from '../services/openMeteoMap';
-import { City, ThemeMode } from '../types/weather';
+import { City, LanguageCode, ThemeMode } from '../types/weather';
 
 interface MiniMapCardProps {
   city: City;
   theme: ThemeMode;
+  language: LanguageCode;
   onOpenMap: () => void;
 }
 
@@ -32,12 +35,13 @@ function removeMiniFrame(map: maplibregl.Map, frame: MiniFrame | null): void {
   if (map.getSource(frame.sourceId)) map.removeSource(frame.sourceId);
 }
 
-export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap }) => {
+export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, language, onOpenMap }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markerRef = useRef<maplibregl.Marker | null>(null);
   const styleLoadedRef = useRef(false);
   const themeRef = useRef<ThemeMode>(theme);
+  const languageRef = useRef<LanguageCode>(language);
   const attachVersionRef = useRef(0);
   const activeFrameRef = useRef<MiniFrame | null>(null);
   const pendingFrameRef = useRef<MiniFrame | null>(null);
@@ -51,7 +55,7 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
       setLayerStatus('loading');
     }
     try {
-      customizeBasemapStyle(map);
+      customizeBasemapStyle(map, languageRef.current);
       const manifests = await fetchSpatialManifests();
       if (isDisposed() || version !== attachVersionRef.current || !map.getStyle()) return;
 
@@ -116,13 +120,14 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
 
   useEffect(() => {
     ensureOmProtocol();
-    if (!containerRef.current) return;
+    const container = containerRef.current;
+    if (!container) return;
 
     let disposed = false;
     let map: maplibregl.Map;
     try {
       map = new maplibregl.Map({
-        container: containerRef.current,
+        container,
         style: getBaseStyleUrl(theme),
         center: [city.longitude, city.latitude],
         zoom: 6.2,
@@ -149,6 +154,7 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
 
     const dotEl = document.createElement('div');
     dotEl.className = 'mini-map-dot';
+
     markerRef.current = new maplibregl.Marker({ element: dotEl })
       .setLngLat([city.longitude, city.latitude])
       .addTo(map);
@@ -166,7 +172,12 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
       if (disposed) return;
       const pending = pendingFrameRef.current;
       if (!pending) return;
-      if (e && e.sourceId === pending.sourceId && e.tile && (e.tile as { state?: string }).state === 'loaded') {
+      if (
+        e &&
+        e.sourceId === pending.sourceId &&
+        e.tile &&
+        (e.tile as { state?: string }).state === 'loaded'
+      ) {
         pending.loadedTiles += 1;
       }
       if (!map.getSource(pending.sourceId) || !map.isSourceLoaded(pending.sourceId)) return;
@@ -221,8 +232,16 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
       }
     });
 
+    const ro = new ResizeObserver(() => {
+      if (!disposed) {
+        map.resize();
+      }
+    });
+    ro.observe(container);
+
     return () => {
       disposed = true;
+      ro.disconnect();
       styleLoadedRef.current = false;
       activeFrameRef.current = null;
       pendingFrameRef.current = null;
@@ -256,43 +275,38 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, onOpenMap
     map.setStyle(getBaseStyleUrl(theme));
   }, [theme]);
 
+  useEffect(() => {
+    languageRef.current = language;
+    const map = mapRef.current;
+    if (map && styleLoadedRef.current) {
+      applyLocalizedLabels(map, language);
+    }
+  }, [language]);
+
   return (
-    <div
+    <button
+      type="button"
       className="mini-map-card"
       onClick={onOpenMap}
-      role="button"
-      tabIndex={0}
-      onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && onOpenMap()}
+      aria-label={fmt(t.home.miniMapAria, { city: city.name })}
     >
       {mapFailed ? (
-        <div className="mini-map-fallback">Карта временно недоступна — откройте раздел «Карта»</div>
+        <div className="mini-map-fallback">{t.home.miniMapFallback}</div>
       ) : (
         <div ref={containerRef} className="mini-map-canvas" />
       )}
       {!mapFailed && <div className="mini-map-scrim" />}
-      <div className="mini-map-badge">
-        <span
-          className="dot"
-          style={{
-            background: layerStatus === 'error' ? 'var(--weekend)' : 'var(--accent)',
-          }}
-        />
+      <span className="mini-map-title">
+        <MapIcon size={17} />
         <span>
-          Осадки · {city.name}
-          {layerStatus === 'error' ? ' · слой недоступен' : ''}
+          {t.home.miniMapTitle}
+          {layerStatus === 'error' ? t.home.miniMapLayerUnavailable : ''}
         </span>
-      </div>
-      <button
-        type="button"
-        className="mini-map-cta"
-        onClick={(e) => {
-          e.stopPropagation();
-          onOpenMap();
-        }}
-      >
-        <Maximize2 size={14} />
-        <span>Карта осадков</span>
-      </button>
-    </div>
+      </span>
+      <span className="mini-map-link">
+        <span>{t.home.miniMapOpen}</span>
+        <ChevronRight size={17} />
+      </span>
+    </button>
   );
 };

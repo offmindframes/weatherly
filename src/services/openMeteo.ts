@@ -1,20 +1,25 @@
+import { getActiveLanguage, LANGUAGE_META_MAP } from '../i18n';
 import {
   AirQualityData,
   ArchiveAverageDay,
   City,
   ForecastData,
+  LanguageCode,
   MarineData,
 } from '../types/weather';
 import { toIsoDate } from '../utils/format';
 
 const FORECAST_BASE = 'https://api.open-meteo.com/v1/forecast';
 const GEOCODING_BASE = 'https://geocoding-api.open-meteo.com/v1/search';
+const GEOCODING_GET_BASE = 'https://geocoding-api.open-meteo.com/v1/get';
+const NOMINATIM_SEARCH_BASE = 'https://nominatim.openstreetmap.org/search';
 const AIR_QUALITY_BASE = 'https://air-quality-api.open-meteo.com/v1/air-quality';
 const MARINE_BASE = 'https://marine-api.open-meteo.com/v1/marine';
 const ARCHIVE_BASE = 'https://archive-api.open-meteo.com/v1/archive';
 
 export const CACHE_TTL = {
   forecast: 10 * 60 * 1000, // 10 min
+  favTemps: 30 * 60 * 1000, // 30 min
   airQuality: 30 * 60 * 1000, // 30 min
   marine: 60 * 60 * 1000, // 1 h
   archive: 7 * 24 * 60 * 60 * 1000, // 7 days
@@ -153,6 +158,31 @@ function pruneLocalStorageCache(now: number, maxEntries = MAX_LS_CACHE_ENTRIES):
   return removed;
 }
 
+function peekCachedFetchedAt(key: string): number | null {
+  const mem = memCache.get(key);
+  if (mem && isPlainObject(mem.data) && typeof mem.data.fetchedAt === 'number' && Number.isFinite(mem.data.fetchedAt)) {
+    return mem.data.fetchedAt;
+  }
+  const lsKey = `${CACHE_PREFIX}${key}`;
+  try {
+    const raw = localStorage.getItem(lsKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { data?: unknown };
+    if (
+      isPlainObject(parsed) &&
+      isPlainObject(parsed.data) &&
+      typeof parsed.data.fetchedAt === 'number' &&
+      Number.isFinite(parsed.data.fetchedAt) &&
+      parsed.data.fetchedAt > 0
+    ) {
+      return parsed.data.fetchedAt;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
 function readCache<T>(key: string, isValid: (value: unknown) => value is T): T | null {
   const now = Date.now();
   const mem = memCache.get(key);
@@ -224,10 +254,130 @@ export function coordKey(lat: number, lon: number): string {
   return `${lat.toFixed(4)}_${lon.toFixed(4)}`;
 }
 
-async function fetchJson<T>(
+interface FavTempEntry {
+  temp: number;
+  expiresAt: number;
+}
+
+const FAV_TEMPS_CACHE_KEY = 'favtemps.v1';
+
+function isValidFavTempsMap(value: unknown): value is Record<string, FavTempEntry> {
+  if (!isPlainObject(value)) return false;
+  for (const v of Object.values(value)) {
+    if (
+      !isPlainObject(v) ||
+      typeof v.temp !== 'number' ||
+      !Number.isFinite(v.temp) ||
+      typeof v.expiresAt !== 'number' ||
+      !Number.isFinite(v.expiresAt)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function readFavTempsMap(): Record<string, FavTempEntry> {
+  const cached = readCache<Record<string, FavTempEntry>>(FAV_TEMPS_CACHE_KEY, isValidFavTempsMap);
+  if (!cached) return {};
+  const now = Date.now();
+  const fresh: Record<string, FavTempEntry> = {};
+  for (const [k, entry] of Object.entries(cached)) {
+    if (entry.expiresAt > now) fresh[k] = entry;
+  }
+  return fresh;
+}
+
+/**
+ * Reads a fresh cached current temperature for a city without issuing any network requests.
+ * Checks full forecast cache first, then lightweight favorite-temperatures batch cache.
+ */
+export function getCachedForecastTemp(lat: number, lon: number): number | null {
+  const cKey = coordKey(lat, lon);
+  const candidateKeys = [`fc3.${cKey}.p6.u1`, `fc3.${cKey}.p6.u0`];
+  for (const key of candidateKeys) {
+    const cached = readCache<ForecastData>(key, isValidForecastData);
+    if (!cached) continue;
+    const localDateNow = getCurrentDateInTimezone(cached.timezone, cached.utcOffsetSeconds);
+    const cachedDate = cached.current.time.slice(0, 10);
+    if (localDateNow && localDateNow !== cachedDate) continue;
+    if (cached.current.temperature != null && Number.isFinite(cached.current.temperature)) {
+      return cached.current.temperature;
+    }
+  }
+  const favEntry = readFavTempsMap()[cKey];
+  if (favEntry && favEntry.expiresAt > Date.now() && Number.isFinite(favEntry.temp)) {
+    return favEntry.temp;
+  }
+  return null;
+}
+
+/**
+ * Fetches current temperatures for all favorite cities lacking a fresh cached temperature
+ * in a single lightweight batch Open-Meteo request (cached for 30 minutes).
+ */
+export async function fetchFavoriteTempsBatch(
+  cities: City[],
+  signal?: AbortSignal
+): Promise<Record<string, number>> {
+  const missing: Array<{ key: string; lat: number; lon: number }> = [];
+  const seen = new Set<string>();
+
+  for (const city of cities) {
+    const key = coordKey(city.latitude, city.longitude);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (getCachedForecastTemp(city.latitude, city.longitude) == null) {
+      missing.push({ key, lat: city.latitude, lon: city.longitude });
+    }
+  }
+
+  if (missing.length === 0) return {};
+
+  const params = new URLSearchParams({
+    latitude: missing.map((m) => m.lat.toFixed(4)).join(','),
+    longitude: missing.map((m) => m.lon.toFixed(4)).join(','),
+    current: 'temperature_2m',
+    timezone: 'auto',
+  });
+
+  const { data: raw, fromSwCache } = await fetchJsonWithMeta<unknown>(
+    `${FORECAST_BASE}?${params.toString()}`,
+    { signal }
+  );
+  const list = Array.isArray(raw) ? raw : [raw];
+
+  const now = Date.now();
+  const expiresAt = now + CACHE_TTL.favTemps;
+  const merged = readFavTempsMap();
+  const loaded: Record<string, number> = {};
+
+  for (let i = 0; i < missing.length; i++) {
+    const item = list[i];
+    if (!isPlainObject(item) || !isPlainObject(item.current)) continue;
+    const temp = finiteOrNull(item.current.temperature_2m);
+    if (temp == null) continue;
+    const key = missing[i].key;
+    merged[key] = { temp, expiresAt };
+    loaded[key] = temp;
+  }
+
+  if (!fromSwCache && Object.keys(loaded).length > 0) {
+    writeCache(FAV_TEMPS_CACHE_KEY, merged, CACHE_TTL.favTemps);
+  }
+  return loaded;
+}
+
+interface FetchJsonResult<T> {
+  data: T;
+  fromSwCache: boolean;
+  cachedAt: number | null;
+}
+
+async function fetchJsonWithMeta<T>(
   url: string,
   options: { signal?: AbortSignal; force?: boolean } = {}
-): Promise<T> {
+): Promise<FetchJsonResult<T>> {
   const res = await fetch(url, {
     signal: options.signal,
     cache: options.force ? 'no-store' : 'default',
@@ -235,7 +385,20 @@ async function fetchJson<T>(
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}: ${res.statusText}`);
   }
-  return (await res.json()) as T;
+  const fromSwCache = res.headers.get('X-Weatherly-From-Cache') === '1';
+  const cachedAtHeader = res.headers.get('X-Weatherly-Cached-At');
+  const parsedCachedAt = cachedAtHeader != null ? Number(cachedAtHeader) : NaN;
+  const cachedAt = Number.isFinite(parsedCachedAt) && parsedCachedAt > 0 ? parsedCachedAt : null;
+  const data = (await res.json()) as T;
+  return { data, fromSwCache, cachedAt };
+}
+
+async function fetchJson<T>(
+  url: string,
+  options: { signal?: AbortSignal; force?: boolean } = {}
+): Promise<T> {
+  const result = await fetchJsonWithMeta<T>(url, options);
+  return result.data;
 }
 
 function isValidForecastData(v: unknown): v is ForecastData {
@@ -370,6 +533,7 @@ export async function fetchForecast(
   const pastDays = options.includePastDays ?? 6;
   const includeUv = options.includeUv ?? true;
   const key = `fc3.${coordKey(lat, lon)}.p${pastDays}.u${includeUv ? 1 : 0}`;
+  const previousCachedFetchedAt = peekCachedFetchedAt(key);
   if (!options.force) {
     const cached = readCache<ForecastData>(key, isValidForecastData);
     if (cached) {
@@ -439,10 +603,22 @@ export async function fetchForecast(
     forecast_days: '16',
   });
 
-  const raw = await fetchJson<OpenMeteoForecastResponse>(`${FORECAST_BASE}?${params}`, {
+  const {
+    data: raw,
+    fromSwCache,
+    cachedAt,
+  } = await fetchJsonWithMeta<OpenMeteoForecastResponse>(`${FORECAST_BASE}?${params}`, {
     signal: options.signal,
     force: options.force,
   });
+
+  if (fromSwCache) {
+    const localDateNow = getCurrentDateInTimezone(raw.timezone, raw.utc_offset_seconds);
+    const cachedDate = raw.current.time.slice(0, 10);
+    if (localDateNow && cachedDate !== localDateNow) {
+      throw new Error('Stale cached forecast');
+    }
+  }
 
   const hourly = (raw.hourly?.time ?? []).map((time, i) => {
     const rawIsDay = raw.hourly.is_day?.[i];
@@ -470,7 +646,8 @@ export async function fetchForecast(
     timezone: raw.timezone,
     timezoneAbbreviation: raw.timezone_abbreviation,
     utcOffsetSeconds: raw.utc_offset_seconds,
-    fetchedAt: Date.now(),
+    fetchedAt: fromSwCache ? (cachedAt ?? previousCachedFetchedAt ?? 0) : Date.now(),
+    ...(fromSwCache ? { fromCache: true } : {}),
     current: {
       time: raw.current.time,
       intervalSeconds: finiteOrNull(raw.current.interval),
@@ -522,7 +699,7 @@ export async function fetchForecast(
       })),
   };
 
-  if (!options.signal?.aborted) {
+  if (!fromSwCache && !options.signal?.aborted) {
     writeCache(key, data, CACHE_TTL.forecast);
   }
   return data;
@@ -546,6 +723,7 @@ export async function fetchAirQuality(
   options: { force?: boolean; signal?: AbortSignal } = {}
 ): Promise<AirQualityData> {
   const key = `aq2.${coordKey(lat, lon)}`;
+  const previousCachedFetchedAt = peekCachedFetchedAt(key);
   if (!options.force) {
     const cached = readCache<AirQualityData>(key, isValidAirQualityData);
     if (cached) return cached;
@@ -560,7 +738,11 @@ export async function fetchAirQuality(
     timezone: 'auto',
   });
 
-  const raw = await fetchJson<AirQualityResponse>(`${AIR_QUALITY_BASE}?${params}`, {
+  const {
+    data: raw,
+    fromSwCache,
+    cachedAt,
+  } = await fetchJsonWithMeta<AirQualityResponse>(`${AIR_QUALITY_BASE}?${params}`, {
     signal: options.signal,
     force: options.force,
   });
@@ -578,7 +760,7 @@ export async function fetchAirQuality(
   }
 
   const data: AirQualityData = {
-    fetchedAt: Date.now(),
+    fetchedAt: fromSwCache ? (cachedAt ?? previousCachedFetchedAt ?? 0) : Date.now(),
     currentAqi: finiteOrNull(raw.current?.european_aqi),
     pm25: finiteOrNull(raw.current?.pm2_5),
     pm10: finiteOrNull(raw.current?.pm10),
@@ -586,7 +768,7 @@ export async function fetchAirQuality(
     dailyAqiMaxByDate,
   };
 
-  if (!options.signal?.aborted) {
+  if (!fromSwCache && !options.signal?.aborted) {
     writeCache(key, data, CACHE_TTL.airQuality);
   }
   return data;
@@ -608,6 +790,7 @@ export async function fetchMarineWaterTemp(
   options: { force?: boolean; signal?: AbortSignal } = {}
 ): Promise<MarineData> {
   const key = `mr2.${coordKey(lat, lon)}`;
+  const previousCachedFetchedAt = peekCachedFetchedAt(key);
   if (!options.force) {
     const cached = readCache<MarineData>(key, isValidMarineData);
     if (cached) return cached;
@@ -623,7 +806,11 @@ export async function fetchMarineWaterTemp(
   });
 
   try {
-    const raw = await fetchJson<MarineResponse>(`${MARINE_BASE}?${params}`, {
+    const {
+      data: raw,
+      fromSwCache,
+      cachedAt,
+    } = await fetchJsonWithMeta<MarineResponse>(`${MARINE_BASE}?${params}`, {
       signal: options.signal,
       force: options.force,
     });
@@ -646,12 +833,12 @@ export async function fetchMarineWaterTemp(
     const currentWaterTemp = finiteOrNull(raw.current?.sea_surface_temperature);
     const available = currentWaterTemp != null || Object.keys(dailyWaterTempByDate).length > 0;
     const data: MarineData = {
-      fetchedAt: Date.now(),
+      fetchedAt: fromSwCache ? (cachedAt ?? previousCachedFetchedAt ?? 0) : Date.now(),
       available,
       currentWaterTemp,
       dailyWaterTempByDate,
     };
-    if (!options.signal?.aborted) {
+    if (!fromSwCache && !options.signal?.aborted) {
       writeCache(key, data, CACHE_TTL.marine);
     }
     return data;
@@ -845,6 +1032,7 @@ interface GeocodingResultItem {
   country?: string;
   country_code?: string;
   feature_code?: string;
+  population?: number;
   latitude: number;
   longitude: number;
   timezone?: string;
@@ -885,7 +1073,7 @@ const OMIT_REGION_PATTERNS = [
 ];
 
 const SEVASTOPOL_NAME_RE = /^(севастополь|sevastopol)$/i;
-const SEVASTOPOL_REGION_RE = /^(gorod\s+)?sevastopol$|^(город\s+)?севастополь$/i;
+export const SEVASTOPOL_REGION_RE = /^(gorod\s+)?sevastopol$|^(город\s+)?севастополь$/i;
 
 const NON_SETTLEMENT_FEATURE_CODES = new Set([
   'AIRP',
@@ -900,41 +1088,57 @@ const NON_SETTLEMENT_FEATURE_CODES = new Set([
   'STM',
   'RGN',
   'AREA',
+  'CAPE',
 ]);
 
-const CITY_NAME_RU_OVERRIDES_BY_ID: Record<number, string> = {
-  487846: 'Ставрополь',
-};
+const NOMINATIM_SETTLEMENT_TYPES = new Set([
+  'city',
+  'town',
+  'village',
+  'hamlet',
+  'municipality',
+  'administrative',
+  'suburb',
+  'borough',
+  'locality',
+  'island',
+]);
 
-const REGION_RU_EXACT_OVERRIDES: Record<string, string> = {
-  ставрополье: 'Ставропольский край',
-  'severo-kazakhstanskaya oblast': 'Северо-Казахстанская область',
-  'zapadno-kazakhstanskaya oblast': 'Западно-Казахстанская область',
-  'vostochno-kazakhstanskaya oblast': 'Восточно-Казахстанская область',
-  'mangistauskaya oblast': 'Мангистауская область',
-  'kostanayskaya oblast': 'Костанайская область',
-  'karagandinskaya oblast': 'Карагандинская область',
-  'zhambylskaya oblast': 'Жамбылская область',
-  'kyzylordinskaya oblast': 'Кызылординская область',
-  'pavlodarskaya oblast': 'Павлодарская область',
-  'atyrauskaya oblast': 'Атырауская область',
-  'aktyubinskaya oblast': 'Актюбинская область',
-};
+const NOMINATIM_SEARCH_CACHE_TTL_MS = 10 * 60 * 1000;
+const NOMINATIM_SEARCH_TIMEOUT_MS = 4000;
+const nominatimSearchCache = new Map<string, { expiresAt: number; items: NominatimCityCandidate[] }>();
 
-const TRAILING_ADMIN_WORD_RE =
-  /(?<=[\p{L})]\s+)(Автономная\s+Область|Автономный\s+Округ|Область|Край|Республика|Округ)$/u;
-
-function normalizeCityName(item: GeocodingResultItem): string {
-  const byId = CITY_NAME_RU_OVERRIDES_BY_ID[item.id];
-  if (byId) return byId;
-  const trimmed = item.name.trim();
-  if (item.country_code === 'RU' && /^stavropol['’]?$/i.test(trimmed)) {
-    return 'Ставрополь';
-  }
-  return trimmed;
+interface NominatimSearchAddress {
+  city?: string;
+  town?: string;
+  village?: string;
+  hamlet?: string;
+  municipality?: string;
+  state?: string;
+  region?: string;
+  province?: string;
+  country?: string;
 }
 
-function normalizeCityRegion(region?: string): string | undefined {
+interface NominatimSearchItem {
+  place_id?: number;
+  lat?: string;
+  lon?: string;
+  name?: string;
+  display_name?: string;
+  class?: string;
+  type?: string;
+  addresstype?: string;
+  importance?: number;
+  address?: NominatimSearchAddress;
+}
+
+interface NominatimCityCandidate {
+  city: City;
+  importance: number;
+}
+
+export function normalizeCityRegion(region?: string): string | undefined {
   if (!region) return undefined;
   const trimmed = region.trim();
   if (!trimmed) return undefined;
@@ -942,20 +1146,18 @@ function normalizeCityRegion(region?: string): string | undefined {
     return undefined;
   }
   if (SEVASTOPOL_REGION_RE.test(trimmed)) {
-    return 'Севастополь';
+    return getActiveLanguage() === 'ru' ? 'Севастополь' : 'Sevastopol';
   }
   if (/^(автономная\s+республика\s+крым|autonomous\s+republic\s+of\s+crimea)$/i.test(trimmed)) {
-    return 'Крым';
+    return getActiveLanguage() === 'ru' ? 'Крым' : 'Crimea';
   }
-  const lookupKey = trimmed.toLowerCase().replace(/['’`]+/g, '');
-  const mapped = REGION_RU_EXACT_OVERRIDES[lookupKey];
-  if (mapped) {
-    return mapped;
-  }
-  return trimmed.replace(TRAILING_ADMIN_WORD_RE, (m) => m.toLowerCase());
+  return trimmed.replace(
+    /(\s)(Область|Край|Округ|Район|Автономный|Автономная)(?=$|\s|,)/g,
+    (_, space: string, word: string) => `${space}${word.toLowerCase()}`
+  );
 }
 
-function shouldOmitCountry(region?: string, name?: string): boolean {
+export function shouldOmitCountry(region?: string, name?: string): boolean {
   const trimmedRegion = region?.trim();
   if (trimmedRegion && OMIT_COUNTRY_REGION_PATTERNS.some((re) => re.test(trimmedRegion))) {
     return true;
@@ -966,18 +1168,7 @@ function shouldOmitCountry(region?: string, name?: string): boolean {
   return false;
 }
 
-export async function searchCities(query: string, signal?: AbortSignal): Promise<City[]> {
-  const trimmed = query.trim();
-  if (trimmed.length < 2) return [];
-  const params = new URLSearchParams({
-    name: trimmed,
-    count: '10',
-    language: 'ru',
-    format: 'json',
-  });
-  const raw = await fetchJson<GeocodingResponse>(`${GEOCODING_BASE}?${params}`, { signal });
-  const results = raw.results ?? [];
-
+function filterGeocodingItems(results: GeocodingResultItem[]): GeocodingResultItem[] {
   // Prefer settlements over airports/landforms, and drop duplicate PCLI country rows when a matching PPLC exists
   const pplcKeys = new Set(
     results
@@ -992,21 +1183,267 @@ export async function searchCities(query: string, signal?: AbortSignal): Promise
     }
     return true;
   });
-  const finalList = (filtered.length > 0 ? filtered : results).slice(0, 8);
+  return filtered.length > 0 ? filtered : results;
+}
 
-  return finalList.map((r) => {
+async function fetchNominatimSettlements(
+  query: string,
+  language: string,
+  callerSignal?: AbortSignal
+): Promise<NominatimCityCandidate[]> {
+  const cacheKey = `${language}:${query.toLowerCase()}`;
+  const now = Date.now();
+  const cached = nominatimSearchCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.items;
+  }
+
+  const ctrl = new AbortController();
+  const timer = globalThis.setTimeout(() => ctrl.abort(), NOMINATIM_SEARCH_TIMEOUT_MS);
+  const onCallerAbort = () => ctrl.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      globalThis.clearTimeout(timer);
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  try {
+    const params = new URLSearchParams({
+      q: query,
+      format: 'jsonv2',
+      addressdetails: '1',
+      featureType: 'settlement',
+      limit: '6',
+      'accept-language': language,
+    });
+    const res = await fetch(`${NOMINATIM_SEARCH_BASE}?${params}`, {
+      signal: ctrl.signal,
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) return [];
+    const raw = (await res.json()) as unknown;
+    if (!Array.isArray(raw)) return [];
+
+    const candidates: NominatimCityCandidate[] = [];
+    for (const item of raw as NominatimSearchItem[]) {
+      const lat = item.lat != null ? Number(item.lat) : NaN;
+      const lon = item.lon != null ? Number(item.lon) : NaN;
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+
+      const addrType = (item.addresstype ?? item.type ?? '').toLowerCase();
+      if (addrType && !NOMINATIM_SETTLEMENT_TYPES.has(addrType)) continue;
+
+      const addr = item.address;
+      const settlementName =
+        item.name?.trim() ||
+        addr?.city?.trim() ||
+        addr?.town?.trim() ||
+        addr?.village?.trim() ||
+        addr?.hamlet?.trim() ||
+        addr?.municipality?.trim();
+      if (!settlementName) continue;
+
+      const rawRegion = addr?.state?.trim() || addr?.region?.trim() || addr?.province?.trim();
+      const region = normalizeCityRegion(rawRegion);
+      const omitCountry = shouldOmitCountry(rawRegion, settlementName);
+      const country = omitCountry ? undefined : addr?.country?.trim();
+      const importance = typeof item.importance === 'number' && Number.isFinite(item.importance)
+        ? item.importance
+        : 0;
+
+      candidates.push({
+        city: {
+          id: `osm-${item.place_id ?? `${lat.toFixed(4)}-${lon.toFixed(4)}`}`,
+          name: settlementName,
+          ...(region ? { region } : {}),
+          ...(country ? { country } : {}),
+          latitude: lat,
+          longitude: lon,
+        },
+        importance,
+      });
+    }
+
+    if (nominatimSearchCache.size >= 64) {
+      const oldest = nominatimSearchCache.keys().next().value;
+      if (oldest) nominatimSearchCache.delete(oldest);
+    }
+    nominatimSearchCache.set(cacheKey, {
+      expiresAt: now + NOMINATIM_SEARCH_CACHE_TTL_MS,
+      items: candidates,
+    });
+    return candidates;
+  } finally {
+    globalThis.clearTimeout(timer);
+    if (callerSignal) {
+      callerSignal.removeEventListener('abort', onCallerAbort);
+    }
+  }
+}
+
+function isNearbyCoord(aLat: number, aLon: number, bLat: number, bLon: number, tolDeg = 0.08): boolean {
+  return Math.abs(aLat - bLat) < tolDeg && Math.abs(aLon - bLon) < tolDeg;
+}
+
+export async function searchCities(
+  query: string,
+  signal?: AbortSignal,
+  language?: LanguageCode
+): Promise<City[]> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return [];
+  const langCode = language ?? getActiveLanguage();
+  const langMeta = LANGUAGE_META_MAP[langCode];
+  const params = new URLSearchParams({
+    name: trimmed,
+    count: '10',
+    language: langMeta.openMeteoLang,
+    format: 'json',
+  });
+  const raw = await fetchJson<GeocodingResponse>(`${GEOCODING_BASE}?${params}`, { signal });
+  const primaryFiltered = filterGeocodingItems(raw.results ?? []);
+
+  const queryLower = trimmed.toLowerCase();
+  const hasStrongPrimaryMatch = primaryFiltered.some((r) => {
+    const nameLower = r.name.trim().toLowerCase();
+    const isMajor =
+      r.feature_code === 'PPLC' ||
+      r.feature_code === 'PPLA' ||
+      (typeof r.population === 'number' && r.population >= 10_000);
+    return isMajor && (nameLower === queryLower || nameLower.startsWith(queryLower));
+  });
+
+  const omEntries: Array<{ city: City; score: number }> = primaryFiltered.map((r) => {
+    const name = r.name.trim();
     const region = normalizeCityRegion(r.admin1);
-    const omitCountry = shouldOmitCountry(r.admin1, r.name);
+    const omitCountry = shouldOmitCountry(r.admin1, name);
+    const nameLower = name.toLowerCase();
+    const isMajor =
+      r.feature_code === 'PPLC' ||
+      r.feature_code === 'PPLA' ||
+      (typeof r.population === 'number' && r.population >= 10_000);
+    const pop = typeof r.population === 'number' && Number.isFinite(r.population) ? r.population : 0;
+    let rank = 1;
+    if (nameLower === queryLower) rank = isMajor ? 5 : 3;
+    else if (nameLower.startsWith(queryLower)) rank = isMajor ? 4 : 2;
     return {
-      id: `om-${r.id}`,
-      name: normalizeCityName(r),
-      region,
-      country: omitCountry ? undefined : r.country,
-      latitude: r.latitude,
-      longitude: r.longitude,
-      timezone: r.timezone,
+      city: {
+        id: `om-${r.id}`,
+        name,
+        region,
+        country: omitCountry ? undefined : r.country,
+        latitude: r.latitude,
+        longitude: r.longitude,
+        timezone: r.timezone,
+        nameLang: langCode,
+      },
+      score: rank * 1e9 + pop,
     };
   });
+
+  if (hasStrongPrimaryMatch) {
+    return omEntries.slice(0, 8).map((e) => e.city);
+  }
+
+  // Language-agnostic fallback via OSM Nominatim when Open-Meteo/GeoNames lacks a localized major settlement
+  let osmCandidates: NominatimCityCandidate[] = [];
+  try {
+    osmCandidates = await fetchNominatimSettlements(trimmed, langMeta.nominatimLang, signal);
+  } catch (err) {
+    if (isAbortError(err, signal)) throw err;
+    // Non-fatal: keep primary Open-Meteo results if Nominatim fails or times out
+  }
+
+  if (osmCandidates.length === 0) {
+    return omEntries.slice(0, 8).map((e) => e.city);
+  }
+
+  const merged: Array<{ city: City; score: number }> = [...omEntries];
+
+  for (const cand of osmCandidates) {
+    const localizedCand: City = { ...cand.city, nameLang: langCode };
+    const nameLower = localizedCand.name.toLowerCase();
+    const isMajorOsm = cand.importance >= 0.45;
+    let rank = 1;
+    if (nameLower === queryLower) rank = isMajorOsm ? 5 : 3;
+    else if (nameLower.startsWith(queryLower)) rank = isMajorOsm ? 4 : 2;
+    const osmScore = rank * 1e9 + Math.round(cand.importance * 1e6);
+
+    const existingIdx = merged.findIndex((m) =>
+      isNearbyCoord(m.city.latitude, m.city.longitude, localizedCand.latitude, localizedCand.longitude)
+    );
+    if (existingIdx >= 0) {
+      const existing = merged[existingIdx];
+      const existingNameLower = existing.city.name.toLowerCase();
+      const existingMatches =
+        existingNameLower === queryLower || existingNameLower.startsWith(queryLower);
+      const osmMatches = nameLower === queryLower || nameLower.startsWith(queryLower);
+      if (osmMatches && !existingMatches) {
+        merged[existingIdx] = {
+          city: {
+            ...localizedCand,
+            timezone: existing.city.timezone,
+          },
+          score: Math.max(existing.score, osmScore),
+        };
+      }
+    } else {
+      merged.push({ city: localizedCand, score: osmScore });
+    }
+  }
+
+  merged.sort((a, b) => b.score - a.score);
+  return merged.slice(0, 8).map((e) => e.city);
+}
+
+interface LocalizedCityMeta {
+  name: string;
+  region?: string;
+  country?: string;
+}
+
+const LOCALIZED_CITY_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
+function isValidLocalizedCityMeta(v: unknown): v is LocalizedCityMeta {
+  return (
+    typeof v === 'object' &&
+    v !== null &&
+    typeof (v as LocalizedCityMeta).name === 'string' &&
+    (v as LocalizedCityMeta).name.trim().length > 0
+  );
+}
+
+export async function fetchLocalizedOmCity(
+  omId: string,
+  language: LanguageCode,
+  signal?: AbortSignal
+): Promise<LocalizedCityMeta | null> {
+  if (!/^\d+$/.test(omId)) return null;
+  const cacheKey = `cityloc1.${omId}.${language}`;
+  const cached = readCache<LocalizedCityMeta>(cacheKey, isValidLocalizedCityMeta);
+  if (cached) return cached;
+
+  const langMeta = LANGUAGE_META_MAP[language];
+  const params = new URLSearchParams({
+    id: omId,
+    language: langMeta.openMeteoLang,
+    format: 'json',
+  });
+  const raw = await fetchJson<GeocodingResultItem>(`${GEOCODING_GET_BASE}?${params}`, { signal });
+  const name = raw?.name?.trim();
+  if (!name) return null;
+
+  const region = normalizeCityRegion(raw.admin1);
+  const omitCountry = shouldOmitCountry(raw.admin1, name);
+  const resolved: LocalizedCityMeta = {
+    name,
+    ...(region ? { region } : {}),
+    ...(!omitCountry && raw.country ? { country: raw.country } : {}),
+  };
+  writeCache(cacheKey, resolved, LOCALIZED_CITY_TTL_MS);
+  return resolved;
 }
 
 export function computeTargetArchiveDates(todayIso: string, lastForecastIso: string): string[] {
