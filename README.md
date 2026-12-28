@@ -5,6 +5,18 @@ A minimalist, modular weather app powered by open data from **Open-Meteo** and v
 - **Web / PWA:** [offmindframes.github.io/weatherly](https://offmindframes.github.io/weatherly/) — runs directly in the browser and can be installed as a PWA.
 - **Native apps:** **Windows, Linux, macOS, and Android** (built with Tauri 2) — download from [GitHub Releases](https://github.com/offmindframes/weatherly/releases).
 
+## Screenshots
+
+![Weatherly — Desktop Home (Light theme)](docs/screenshots/desktop-home.jpg)
+
+![Weatherly — Interactive Precipitation Map](docs/screenshots/desktop-map.jpg)
+
+<p align="center">
+  <img src="docs/screenshots/mobile-home.jpg" width="34%" alt="Weatherly — Mobile Home (Dark theme)" />
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/mobile-uv.jpg" width="34%" alt="Weatherly — Mobile UV Index (Dark theme)" />
+</p>
+
 ## Features
 
 - **Current weather & hourly forecast** — dynamic sky canvas matching current conditions and time of day, feels-like, precipitation, wind, pressure, humidity, cloud cover, dew point, sunrise/sunset, and lunar phase.
