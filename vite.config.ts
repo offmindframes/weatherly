@@ -10,13 +10,13 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.ico', 'icons/weatherly.svg', 'icons/icon-32.png', 'icons/apple-touch-icon.png'],
       manifest: {
-        name: 'Weatherly — Погода',
+        name: 'Weatherly',
         short_name: 'Weatherly',
-        description: 'Минималистичная погода с картами Open-Meteo, графиками на 10 и 30 дней и УФ-индексом',
+        description: 'Minimalist open-source weather app with interactive Open-Meteo radar maps, 16/30-day forecasts, and UV index',
         theme_color: '#171734',
         background_color: '#171734',
         display: 'standalone',
-        lang: 'ru',
+        lang: 'en',
         start_url: './',
         icons: [
           {

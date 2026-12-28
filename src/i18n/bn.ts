@@ -565,6 +565,7 @@ export const bn: TranslationDict = {
     reset: 'রিসেট করুন',
     appearanceTitle: 'চেহারা ও ডেটা',
     languageLabel: 'ভাষা',
+    themeSystem: 'সিস্টেম',
     themeLight: 'হালকা',
     themeDark: 'ডার্ক',
     refreshLabel: 'পূর্বাভাস আপডেট',

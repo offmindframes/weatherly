@@ -234,6 +234,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         <div className="theme-swatches">
           {(
             [
+              ['system', t.settings.themeSystem],
               ['light', t.settings.themeLight],
               ['dark', t.settings.themeDark],
             ] as Array<[ThemeMode, string]>

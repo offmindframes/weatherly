@@ -529,6 +529,7 @@ export const tr: TranslationDict = {
     reset: 'Sıfırla',
     appearanceTitle: 'Görünüm ve veriler',
     languageLabel: 'Dil',
+    themeSystem: 'Sistem',
     themeLight: 'Açık',
     themeDark: 'Koyu',
     refreshLabel: 'Tahmin güncelleme',

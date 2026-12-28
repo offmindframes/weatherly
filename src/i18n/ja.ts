@@ -532,6 +532,7 @@ export const ja: TranslationDict = {
     reset: 'リセット',
     appearanceTitle: '外観とデータ',
     languageLabel: '言語',
+    themeSystem: 'システム',
     themeLight: 'ライト',
     themeDark: 'ダーク',
     refreshLabel: '予報の更新',

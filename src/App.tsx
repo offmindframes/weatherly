@@ -35,11 +35,13 @@ import {
 } from './services/openMeteo';
 import { reverseGeocodeCity } from './services/reverseGeocode';
 import {
+  getSystemDefaultTheme,
   hasSavedFavorites,
   isSameCity,
   loadFavorites,
   loadSavedActiveCity,
   loadSettings,
+  resolveTheme,
   saveActiveCity,
   saveFavorites,
   saveSettings,
@@ -51,6 +53,7 @@ import {
   City,
   ForecastData,
   MarineData,
+  ResolvedTheme,
   UnifiedDay,
   ViewId,
 } from './types/weather';
@@ -87,6 +90,8 @@ export function App() {
     return initial;
   });
   setActiveLanguage(settings.language);
+  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(() => getSystemDefaultTheme());
+  const resolvedTheme: ResolvedTheme = resolveTheme(settings.theme, systemTheme);
   const [favorites, setFavorites] = useState<City[]>(() => loadFavorites());
   const [activeCity, setActiveCity] = useState<City | null>(() => loadSavedActiveCity(favorites));
   const [view, setView] = useState<ViewId>('home');
@@ -230,13 +235,30 @@ export function App() {
     };
   }, [hovered]);
 
-  // Sync theme & language to document root & meta theme-color, persist settings (M7)
+  // Track OS color scheme changes live for "system" theme mode
   useEffect(() => {
-    document.documentElement.dataset.theme = settings.theme;
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(prefers-color-scheme: light)');
+    const onChange = (e: MediaQueryListEvent) => {
+      setSystemTheme(e.matches ? 'light' : 'dark');
+    };
+    setSystemTheme(mq.matches ? 'light' : 'dark');
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+
+  // Sync theme & language to document root, title & meta theme-color, persist settings (M7)
+  useEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme;
     document.documentElement.lang = t.locale;
+    document.title = t.common.appName;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) {
-      meta.setAttribute('content', settings.theme === 'dark' ? '#171734' : '#f4f0e9');
+      meta.setAttribute('content', resolvedTheme === 'dark' ? '#171734' : '#f4f0e9');
     }
     const ok = saveSettings(settings);
     if (!ok) {
@@ -244,7 +266,7 @@ export function App() {
     } else {
       setStorageWarning(null);
     }
-  }, [settings]);
+  }, [settings, resolvedTheme]);
 
   useEffect(() => {
     if (!activeCity) return;
@@ -1056,10 +1078,10 @@ export function App() {
   if (!activeCity) {
     return (
       <CityOnboarding
-        theme={settings.theme}
+        theme={resolvedTheme}
         language={settings.language}
         onToggleTheme={() =>
-          setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))
+          setSettings((s) => ({ ...s, theme: resolvedTheme === 'dark' ? 'light' : 'dark' }))
         }
         onChangeLanguage={(language) => setSettings((s) => ({ ...s, language }))}
         onSelectCity={handleCompleteOnboarding}
@@ -1082,7 +1104,7 @@ export function App() {
           onClick={handleGoHomeTop}
           aria-label={t.nav.brandToHomeAria}
         >
-          <BrandMark theme={settings.theme} size={39} className="brand-icon" />
+          <BrandMark theme={resolvedTheme} size={39} className="brand-icon" />
           <span className="brand-name">{t.common.appName}</span>
         </button>
 
@@ -1192,7 +1214,7 @@ export function App() {
                 aria-label={t.nav.toHomeAria}
               >
                 <span className="brand">
-                  <BrandMark theme={settings.theme} size={33} className="brand-icon" />
+                  <BrandMark theme={resolvedTheme} size={33} className="brand-icon" />
                   <span className="mini-brand-text">
                     {view === 'home' && !activeMobileDay ? t.common.appName : activeCity.name}
                   </span>
@@ -1277,18 +1299,18 @@ export function App() {
                 className="header-btn header-theme-btn"
                 onClick={(e) => {
                   pulseHeaderButton(e.currentTarget, e.detail > 0);
-                  setSettings((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }));
+                  setSettings((s) => ({ ...s, theme: resolvedTheme === 'dark' ? 'light' : 'dark' }));
                 }}
                 aria-label={
-                  settings.theme === 'dark'
+                  resolvedTheme === 'dark'
                     ? t.nav.enableLightThemeAria
                     : t.nav.enableDarkThemeAria
                 }
                 title={
-                  settings.theme === 'dark' ? t.nav.lightThemeTitle : t.nav.darkThemeTitle
+                  resolvedTheme === 'dark' ? t.nav.lightThemeTitle : t.nav.darkThemeTitle
                 }
               >
-                {settings.theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+                {resolvedTheme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
               </button>
 
               <button
@@ -1385,6 +1407,7 @@ export function App() {
               <WeatherMap
                 activeCity={activeCity}
                 settings={settings}
+                resolvedTheme={resolvedTheme}
                 timeZone={forecast?.timezone ?? activeCity.timezone}
                 isMobile={isMobile}
                 cityFocusSeq={cityFocusSeq}
@@ -1437,6 +1460,7 @@ export function App() {
                 upcomingDays={upcomingDays}
                 today={today}
                 settings={settings}
+                resolvedTheme={resolvedTheme}
                 isMobile={isMobile}
                 singleDayDate={singleDayDate}
                 focusedDate={focusedDay?.date ?? null}

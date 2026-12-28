@@ -531,6 +531,7 @@ export const zhTW: TranslationDict = {
     reset: '重設',
     appearanceTitle: '外觀與資料',
     languageLabel: '語言',
+    themeSystem: '跟隨系統',
     themeLight: '淺色',
     themeDark: '深色',
     refreshLabel: '更新天氣預報',

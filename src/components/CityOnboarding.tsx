@@ -6,11 +6,11 @@ import { LanguagePicker } from './LanguagePicker';
 import { searchCities } from '../services/openMeteo';
 import { reverseGeocodeCity } from '../services/reverseGeocode';
 import { getOnboardingCities } from '../store/settings';
-import { City, LanguageCode, ThemeMode } from '../types/weather';
+import { City, LanguageCode, ResolvedTheme } from '../types/weather';
 import { formatRequestErrorRu } from '../utils/errors';
 
 interface CityOnboardingProps {
-  theme: ThemeMode;
+  theme: ResolvedTheme;
   language: LanguageCode;
   onToggleTheme: () => void;
   onChangeLanguage: (language: LanguageCode) => void;

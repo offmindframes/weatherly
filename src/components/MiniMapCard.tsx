@@ -12,11 +12,11 @@ import {
   findFirstLabelLayerId,
   resolveManifestForLayer,
 } from '../services/openMeteoMap';
-import { City, LanguageCode, ThemeMode } from '../types/weather';
+import { City, LanguageCode, ResolvedTheme } from '../types/weather';
 
 interface MiniMapCardProps {
   city: City;
-  theme: ThemeMode;
+  theme: ResolvedTheme;
   language: LanguageCode;
   onOpenMap: () => void;
 }
@@ -40,7 +40,7 @@ export const MiniMapCard: React.FC<MiniMapCardProps> = ({ city, theme, language,
   const mapRef = useRef<maplibregl.Map | null>(null);
   const markerRef = useRef<maplibregl.Marker | null>(null);
   const styleLoadedRef = useRef(false);
-  const themeRef = useRef<ThemeMode>(theme);
+  const themeRef = useRef<ResolvedTheme>(theme);
   const languageRef = useRef<LanguageCode>(language);
   const attachVersionRef = useRef(0);
   const activeFrameRef = useRef<MiniFrame | null>(null);

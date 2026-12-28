@@ -527,6 +527,7 @@ export const vi: TranslationDict = {
     reset: 'Đặt lại',
     appearanceTitle: 'Giao diện & dữ liệu',
     languageLabel: 'Ngôn ngữ',
+    themeSystem: 'Hệ thống',
     themeLight: 'Sáng',
     themeDark: 'Tối',
     refreshLabel: 'Cập nhật dự báo',

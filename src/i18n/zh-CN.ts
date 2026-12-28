@@ -531,6 +531,7 @@ export const zhCN: TranslationDict = {
     reset: '重置',
     appearanceTitle: '外观与数据',
     languageLabel: '语言',
+    themeSystem: '跟随系统',
     themeLight: '浅色',
     themeDark: '深色',
     refreshLabel: '更新天气预报',

@@ -44,7 +44,7 @@ import {
   WindGridField,
 } from '../services/openMeteoMap';
 import { fmt, t } from '../i18n';
-import { AppSettings, City, MapLayerId, ModuleToggles } from '../types/weather';
+import { AppSettings, City, MapLayerId, ModuleToggles, ResolvedTheme } from '../types/weather';
 import { formatRequestErrorRu } from '../utils/errors';
 import { formatPressure, formatTemp, formatWind, windDirectionLabel } from '../utils/format';
 import { triggerTapPulse } from '../utils/tapPulse';
@@ -52,6 +52,7 @@ import { triggerTapPulse } from '../utils/tapPulse';
 interface WeatherMapProps {
   activeCity: City;
   settings: AppSettings;
+  resolvedTheme: ResolvedTheme;
   timeZone?: string;
   isMobile: boolean;
   cityFocusSeq: number;
@@ -251,6 +252,7 @@ function removeFrameGroup(map: maplibregl.Map, group: WeatherFrameGroup | null):
 export const WeatherMap: React.FC<WeatherMapProps> = ({
   activeCity,
   settings,
+  resolvedTheme,
   timeZone,
   isMobile,
   cityFocusSeq,
@@ -269,7 +271,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   const cityMarkerRef = useRef<maplibregl.Marker | null>(null);
   const initialCityRef = useRef(activeCity);
   const didMountCityEffectRef = useRef(false);
-  const themeRef = useRef(settings.theme);
+  const themeRef = useRef<ResolvedTheme>(resolvedTheme);
   const languageRef = useRef(settings.language);
   const windFieldRef = useRef<WindGridField | null>(null);
   const styleReadyRef = useRef(false);
@@ -444,12 +446,12 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   const legendLayerId = hasRenderedFrame ? displayedLayerId : layerId;
   const legend = useMemo(
     () =>
-      buildLegendForLayer(legendLayerId, settings.theme === 'dark', {
+      buildLegendForLayer(legendLayerId, resolvedTheme === 'dark', {
         temp: settings.tempUnit,
         wind: settings.windUnit,
         pressure: settings.pressureUnit,
       }),
-    [legendLayerId, settings.theme, settings.tempUnit, settings.windUnit, settings.pressureUnit, settings.language]
+    [legendLayerId, resolvedTheme, settings.tempUnit, settings.windUnit, settings.pressureUnit, settings.language]
   );
 
   // Load spatial manifests and refresh periodically while map remains open
@@ -821,8 +823,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
   // Switch basemap style on theme change without leaving stale timers, probes or retiring frames
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || themeRef.current === settings.theme) return;
-    themeRef.current = settings.theme;
+    if (!map || themeRef.current === resolvedTheme) return;
+    themeRef.current = resolvedTheme;
     if (boundsTimerRef.current !== null) {
       window.clearTimeout(boundsTimerRef.current);
       boundsTimerRef.current = null;
@@ -836,8 +838,8 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     pendingFrameRef.current = null;
     setHasRenderedFrame(false);
     setStyleError(null);
-    map.setStyle(getBaseStyleUrl(settings.theme));
-  }, [settings.theme, flushRetiringFrames]);
+    map.setStyle(getBaseStyleUrl(resolvedTheme));
+  }, [resolvedTheme, flushRetiringFrames]);
 
   // Seamless double-buffered weather layer + pressure contour vector layer (no blank frames on switch)
   useEffect(() => {
@@ -862,7 +864,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     }
 
     const meta = getMapLayerMeta(layerId);
-    const isDark = settings.theme === 'dark';
+    const isDark = resolvedTheme === 'dark';
 
     // Cancel any previously pending load while keeping the currently visible active frame intact
     if (pendingFrameRef.current) {
@@ -1065,7 +1067,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     layerId,
     layerUnsupported,
     supplementaryLoading,
-    settings.theme,
+    resolvedTheme,
     styleVersion,
     boundsVersion,
     flushRetiringFrames,
@@ -1271,7 +1273,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
     map.on('movestart', onMoveStart);
     map.on('moveend', triggerFetch);
 
-    const isDark = settings.theme === 'dark';
+    const isDark = resolvedTheme === 'dark';
 
     const draw = () => {
       if (disposed) return;
@@ -1345,7 +1347,7 @@ export const WeatherMap: React.FC<WeatherMapProps> = ({
       map.off('movestart', onMoveStart);
       map.off('moveend', triggerFetch);
     };
-  }, [layerId, displayedLayerId, windFetchTime, windFetchModelId, windDisplayTime, windDisplayModelId, refreshWindField, settings.theme]);
+  }, [layerId, displayedLayerId, windFetchTime, windFetchModelId, windDisplayTime, windDisplayModelId, refreshWindField, resolvedTheme]);
 
   const statusError = mapInitError ?? styleError ?? manifestError ?? layerError;
   const isLayerBusy =

@@ -532,6 +532,7 @@ export const de: TranslationDict = {
     reset: 'Zurücksetzen',
     appearanceTitle: 'Darstellung & Daten',
     languageLabel: 'Sprache',
+    themeSystem: 'System',
     themeLight: 'Hell',
     themeDark: 'Dunkel',
     refreshLabel: 'Vorhersage aktualisieren',

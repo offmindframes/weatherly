@@ -1,4 +1,5 @@
-export type ThemeMode = 'dark' | 'light';
+export type ResolvedTheme = 'dark' | 'light';
+export type ThemeMode = 'system' | ResolvedTheme;
 export type TempUnit = 'c' | 'f';
 export type WindUnit = 'ms' | 'kmh';
 export type PressureUnit = 'mmhg' | 'hpa';

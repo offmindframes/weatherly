@@ -526,6 +526,7 @@ export const th: TranslationDict = {
     reset: 'รีเซ็ต',
     appearanceTitle: 'รูปลักษณ์และข้อมูล',
     languageLabel: 'ภาษา',
+    themeSystem: 'ตามระบบ',
     themeLight: 'สว่าง',
     themeDark: 'มืด',
     refreshLabel: 'อัปเดตพยากรณ์อากาศ',

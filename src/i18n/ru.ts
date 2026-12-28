@@ -531,6 +531,7 @@ export const ru = {
     reset: 'Сбросить',
     appearanceTitle: 'Оформление и данные',
     languageLabel: 'Язык',
+    themeSystem: 'Системная',
     themeLight: 'Светлая',
     themeDark: 'Тёмная',
     refreshLabel: 'Обновление прогноза',

@@ -1,5 +1,5 @@
 import { detectSystemLanguage, isLanguageCode } from '../i18n/languages';
-import { AppSettings, City, LanguageCode, MiniMapPosition, ModuleToggles } from '../types/weather';
+import { AppSettings, City, LanguageCode, MiniMapPosition, ModuleToggles, ResolvedTheme, ThemeMode } from '../types/weather';
 
 const SETTINGS_KEY = 'weatherly.settings.v1';
 const FAVORITES_KEY = 'weatherly.favorites.v1';
@@ -51,15 +51,19 @@ export const DEFAULT_TOGGLES: ModuleToggles = {
   weatherAnimations: true,
 };
 
-export function getSystemDefaultTheme(): 'dark' | 'light' {
+export function getSystemDefaultTheme(): ResolvedTheme {
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
     return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
   }
   return 'dark';
 }
 
+export function resolveTheme(theme: ThemeMode, systemTheme: ResolvedTheme): ResolvedTheme {
+  return theme === 'system' ? systemTheme : theme;
+}
+
 export const DEFAULT_SETTINGS: AppSettings = {
-  theme: 'dark',
+  theme: 'system',
   language: 'en',
   tempUnit: 'c',
   windUnit: 'ms',
@@ -71,7 +75,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
 export function createDefaultSettings(language?: LanguageCode): AppSettings {
   return {
     ...DEFAULT_SETTINGS,
-    theme: getSystemDefaultTheme(),
+    theme: 'system',
     language: language ?? detectSystemLanguage(),
     toggles: { ...DEFAULT_TOGGLES },
   };
@@ -424,10 +428,10 @@ export function loadSettings(): AppSettings {
       parsed.miniMapPosition === 'below-hero' || parsed.miniMapPosition === 'auto'
         ? parsed.miniMapPosition
         : 'below-hourly';
-    const theme =
-      parsed.theme === 'light' || parsed.theme === 'dark'
+    const theme: ThemeMode =
+      parsed.theme === 'system' || parsed.theme === 'light' || parsed.theme === 'dark'
         ? parsed.theme
-        : getSystemDefaultTheme();
+        : 'system';
     const language = isLanguageCode(parsed.language)
       ? parsed.language
       : detectSystemLanguage();

@@ -25,6 +25,7 @@ import {
   ForecastData,
   HourlyPoint,
   MarineData,
+  ResolvedTheme,
   TempUnit,
   UnifiedDay,
   ViewId,
@@ -54,6 +55,7 @@ interface HomeViewProps {
   upcomingDays: UnifiedDay[];
   today: UnifiedDay | undefined;
   settings: AppSettings;
+  resolvedTheme: ResolvedTheme;
   isMobile: boolean;
   singleDayDate?: string | null;
   focusedDate: string | null;
@@ -234,6 +236,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   upcomingDays,
   today,
   settings,
+  resolvedTheme,
   isMobile,
   singleDayDate = null,
   focusedDate,
@@ -532,7 +535,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const miniMapNode = showMiniMap ? (
     <MiniMapCard
       city={city}
-      theme={settings.theme}
+      theme={resolvedTheme}
       language={settings.language}
       onOpenMap={onOpenMap}
     />

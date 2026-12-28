@@ -527,6 +527,7 @@ export const ko: TranslationDict = {
     reset: '초기화',
     appearanceTitle: '화면 및 데이터',
     languageLabel: '언어',
+    themeSystem: '시스템',
     themeLight: '라이트',
     themeDark: '다크',
     refreshLabel: '예보 업데이트',

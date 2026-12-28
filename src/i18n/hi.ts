@@ -565,6 +565,7 @@ export const hi: TranslationDict = {
     reset: 'रीसेट करें',
     appearanceTitle: 'दिखावट और डेटा',
     languageLabel: 'भाषा',
+    themeSystem: 'सिस्टम',
     themeLight: 'लाइट',
     themeDark: 'डार्क',
     refreshLabel: 'पूर्वानुमान अपडेट',

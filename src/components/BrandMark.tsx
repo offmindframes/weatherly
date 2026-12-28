@@ -1,8 +1,8 @@
 import React, { useId } from 'react';
-import { ThemeMode } from '../types/weather';
+import { ResolvedTheme } from '../types/weather';
 
 interface BrandMarkProps {
-  theme: ThemeMode;
+  theme: ResolvedTheme;
   size?: number;
   className?: string;
 }

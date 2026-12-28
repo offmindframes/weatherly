@@ -527,6 +527,7 @@ export const id: TranslationDict = {
     reset: 'Atur ulang',
     appearanceTitle: 'Tampilan & data',
     languageLabel: 'Bahasa',
+    themeSystem: 'Sistem',
     themeLight: 'Terang',
     themeDark: 'Gelap',
     refreshLabel: 'Pembaruan prakiraan',
